@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""CPU call-chain tests, using actual native control and retirement ASTs.
+
+The allocation fixture runs the real core/Ascend Mamba formulas. Model compute,
+transport, and the rest of the native scheduling loop are deliberately outside
+this test. A discoverable vLLM source dependency is required, never skipped.
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import importlib.util
+import sys
+import unittest
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+stock = load("_tree_reservation_fixture", Path(__file__).with_name("test_amtb_reservation.py"))
+prefill = load("_tree_prefill_cpu", ROOT / "vllm_ascend/core/tree_prefill.py")
+
+
+def native_sources():
+    spec = importlib.util.find_spec("vllm")
+    if spec is None or not spec.submodule_search_locations:
+        raise RuntimeError("A vLLM source package is required for scheduler call-chain tests")
+    root = Path(next(iter(spec.submodule_search_locations)))
+    scheduler_path = root / "v1/core/sched/scheduler.py"
+    tree = ast.parse(scheduler_path.read_text())
+    scheduler = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Scheduler")
+    methods = {n.name: n for n in scheduler.body if isinstance(n, ast.FunctionDef)}
+    queue_path = root / "v1/core/sched/request_queue.py"
+    queue_tree = ast.parse(queue_path.read_text())
+    queue = next(n for n in queue_tree.body if isinstance(n, ast.ClassDef) and n.name == "FCFSRequestQueue")
+    return scheduler_path, methods, queue_path, queue
+
+
+def compile_module(nodes, filename, namespace):
+    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+    exec(
+        compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(filename), "exec"),
+        namespace,
+    )
+
+
+def harness():
+    path, methods, queue_path, queue = native_sources()
+    controls = methods["schedule"]
+    assignments = [
+        n
+        for n in ast.walk(controls)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "req_index" for t in n.targets)
+        and "_tree_single_prefill" in ast.unparse(n)
+    ]
+    admission = [n for n in ast.walk(controls) if isinstance(n, ast.If) and "_tree_decode_only" in ast.unparse(n.test)]
+    if len(assignments) != 1 or len(admission) != 1:
+        raise RuntimeError("Native vLLM lacks the two common single-prefill controls")
+    queue_namespace = {
+        "__name__": "vllm.v1.core.sched.request_queue",
+        "deque": deque,
+        "Request": stock.Request,
+        "RequestQueue": object,
+    }
+    compile_module([copy.deepcopy(queue)], queue_path, queue_namespace)
+    # The two native host control nodes are inserted unchanged into a small
+    # allocation driver. Native freeing below executes its complete real body.
+    base = ast.parse("""
+class Scheduler:
+    def __init__(self, context):
+        self.__dict__.update(context)
+    def schedule(self, throttle_prefills=False):
+        self.native_calls += 1
+        if self.raise_native:
+            raise RuntimeError("native schedule failed")
+        scheduled_new_reqs = []
+        num_scheduled_tokens = {}
+        CONTROL_RUNNING
+        self.native_running_index = req_index
+        while self.waiting and self._pause_state.name == "UNPAUSED" and not self.zero_native:
+            CONTROL_WAITING
+            request = self.waiting.pop_request()
+            if self.allocate:
+                self.kv_cache_manager.allocate_slots(request, request.num_tokens,
+                    new_computed_blocks=self.kv_cache_manager.empty_kv_cache_blocks)
+            self.running.append(request)
+            request.num_computed_tokens = request.num_tokens
+            num_scheduled_tokens[request.request_id] = request.num_tokens
+            scheduled_new_reqs.append(request)
+        return NS(total_num_scheduled_tokens=sum(num_scheduled_tokens.values()),
+                  num_scheduled_tokens=num_scheduled_tokens, scheduled_new_reqs=scheduled_new_reqs)
+""").body[0]
+    schedule = base.body[1]
+    schedule.body[4] = copy.deepcopy(assignments[0])
+    schedule.body[6].body[0] = copy.deepcopy(admission[0])
+    free_names = ("_free_request", "_free_blocks", "_free_request_blocks", "_request_blocks_can_be_freed")
+    base.body.extend(copy.deepcopy(methods[name]) for name in free_names)
+    namespace = {"__name__": "vllm.v1.core.sched.scheduler", "NS": NS}
+    compile_module([base], path, namespace)
+    source_path = ROOT / "vllm_ascend/core/tree_scheduler.py"
+    source = ast.parse(source_path.read_text())
+    cls = next(n for n in source.body if isinstance(n, ast.ClassDef) and n.name == "TreeScheduler")
+    namespace.update(
+        {
+            "__name__": "_actual_tree_scheduler_cpu",
+            "TreeShape": NS(
+                from_config=lambda c: NS(draft_node_budget=c.tree.budget, target_verification_width=c.tree.budget + 1)
+            ),
+            "MambaSpec": stock.MambaSpec,
+            "cdiv": lambda a, b: (a + b - 1) // b,
+            "get_tree_spec_config": lambda c: c.tree,
+            "PROFILE": prefill.PROFILE,
+            "require": prefill.require,
+            "validate_native_controls": prefill.validate_native_controls,
+            "validate_scope": prefill.validate_scope,
+            "execute_once": prefill.execute_once,
+            "logger": Mock(),
+        }
+    )
+    compile_module([copy.deepcopy(cls)], source_path, namespace)
+    return namespace, queue_namespace["FCFSRequestQueue"]
+
+
+class TestTreeFiniteProfile(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mamba = stock.native_mamba_class()
+
+    def make(self, *, mode="ON", profile=prefill.PROFILE, budget=48, count=8):
+        namespace, queue = harness()
+        kv, helper, requests = stock.fixture(self.mamba)
+        requests = requests[:count]
+        for request in requests:
+            request.sampling_params = NS(max_tokens=64, n=1, temperature=0.0, sampling_type=NS(name="GREEDY"))
+            request.num_tokens = request.num_prompt_tokens
+            request.has_encoder_inputs = request.resumable = request.use_structured_output = False
+            request.num_output_placeholders = 0
+            request.is_prefill_chunk = False
+            request.status = NS(name="WAITING")
+            request.finished = False
+            request.is_finished = lambda request=request: request.finished
+        c = NS(async_scheduling=False, enable_chunked_prefill=False, max_num_batched_tokens=2048)
+        config = NS(
+            scheduler_config=c,
+            parallel_config=NS(pipeline_parallel_size=1),
+            model_config=NS(enforce_eager=True),
+            cache_config=NS(enable_prefix_caching=False),
+            speculative_config=NS(max_num_new_slots_for_drafting=15),
+            tree=NS(amtb=mode, amtb_profile=profile, budget=budget),
+        )
+        context = dict(
+            vllm_config=config,
+            scheduler_config=c,
+            kv_cache_manager=kv,
+            num_lookahead_tokens=15,
+            num_spec_tokens=15,
+            dynamic_sd_lookup=None,
+            policy=NS(name="FCFS"),
+            cache_aware_window=0,
+            waiting=queue(requests),
+            running=[],
+            connector=None,
+            ec_connector=None,
+            aux_output_connector=None,
+            lora_config=None,
+            is_encoder_decoder=False,
+            is_mm_encoder_only=False,
+            num_waiting_for_streaming_input=0,
+            kv_holding_waiting=[],
+            async_kv_waiting=[],
+            deferred_waiting=[],
+            max_num_active_reqs=8,
+            max_num_running_reqs=8,
+            _pause_state=NS(name="UNPAUSED"),
+            max_num_scheduled_tokens=2048,
+            native_calls=0,
+            raise_native=False,
+            zero_native=False,
+            allocate=mode == "ON",
+            _inflight_prefills=set(),
+            _unreserve_parked=lambda r: None,
+            _set_kv_fetch_stage=lambda r, stage: None,
+            _connector_finished=lambda r: (False, None),
+            encoder_cache_manager=NS(free=Mock()),
+            _pending_encoder_input_ids={},
+            finished_req_ids=set(),
+            finished_req_ids_dict=None,
+            requests={r.request_id: r for r in requests},
+            defer_block_free=False,
+        )
+        namespace["AdaptiveTreeReservation"] = lambda manager: helper
+        scheduler = namespace["TreeScheduler"](context)
+        return scheduler, helper, requests, namespace
+
+    def test_default_off_is_unchanged_and_profile_all_static_capacities_use_common_g3(self):
+        scheduler, _, _, _ = self.make(mode="OFF", profile=None)
+        scheduler.schedule()
+        self.assertIsNone(scheduler._amtb_reservation)
+        self.assertNotIn("allocate_slots", vars(scheduler.kv_cache_manager))
+        self.assertEqual(len(scheduler.running), 8)
+        for budget in (15, 32, 48):
+            scheduler, _, _, _ = self.make(mode="OFF", budget=budget)
+            scheduler.schedule()
+            self.assertEqual((len(scheduler.running), scheduler.native_calls), (1, 1))
+            self.assertEqual(scheduler.num_spec_tokens, 15)
+            self.assertIsNone(scheduler._amtb_reservation)
+            self.assertNotIn("allocate_slots", vars(scheduler.kv_cache_manager))
+
+    def test_real_native_controls_isolate_and_zero_admission_uses_one_decode_fallback(self):
+        scheduler, _, _, _ = self.make(mode="OFF")
+        scheduler.zero_native = True
+        scheduler.schedule()
+        scheduler.zero_native = False
+        result = scheduler.schedule()
+        self.assertFalse(result.scheduled_new_reqs)
+        self.assertEqual(scheduler.native_calls, 2)
+        scheduler.schedule()
+        self.assertEqual(len(scheduler.running), 1)
+        scheduler.schedule()
+        self.assertEqual(scheduler.native_running_index, 1)
+        self.assertEqual(len(scheduler.running), 2)
+
+    def test_actual_greedy_and_exact_eight_are_checked_before_native(self):
+        for change in ("temperature", "sampling_type", "n"):
+            scheduler, _, requests, _ = self.make()
+            setattr(
+                requests[0].sampling_params,
+                change,
+                {"temperature": 0.5, "sampling_type": NS(name="RANDOM"), "n": 2}[change],
+            )
+            with self.assertRaisesRegex(ValueError, "greedy"):
+                scheduler.schedule()
+            self.assertEqual(scheduler.native_calls, 0)
+            self.assertEqual(scheduler.kv_cache_manager.calls, 0)
+        scheduler, _, _, _ = self.make(count=7)
+        with self.assertRaisesRegex(ValueError, "exactly eight"):
+            scheduler.schedule()
+        self.assertEqual(scheduler.native_calls, 0)
+
+    def test_paused_partial_queue_does_not_declare_a_cohort(self):
+        scheduler, helper, _, _ = self.make(count=3)
+        scheduler._pause_state.name = "PAUSED_ALL"
+        scheduler.schedule()
+        self.assertIsNone(helper.active_cohort)
+        self.assertEqual(scheduler.kv_cache_manager.calls, 0)
+
+    def test_real_free_body_runs_first_and_final_receipt_requires_returned_stock(self):
+        scheduler, helper, requests, namespace = self.make()
+        for _ in range(8):
+            scheduler.schedule()
+        self.assertEqual(scheduler.kv_cache_manager.calls, 8)
+        for request in requests:
+            self.assertTrue(all(request.request_id in m.req_to_blocks for m in helper._managers))
+            scheduler.running.remove(request)
+            request.finished = True
+            self.assertEqual(scheduler._free_request(request), (None, None))
+        self.assertIsNone(helper.active_cohort)
+        self.assertEqual(helper.last_cohort_receipt["F"], 2024)
+        self.assertEqual(helper.last_cohort_receipt["P"], 0)
+        self.assertEqual(len(scheduler.finished_req_ids), 8)
+        self.assertEqual(scheduler.requests, {})
+        namespace["logger"].info.assert_called_once()
+        helper.begin_cohort("next", ["new" + str(i) for i in range(8)])
+
+    def test_native_exception_is_sticky_and_restores_flags_and_depth(self):
+        scheduler, helper, _, _ = self.make()
+        scheduler.raise_native = True
+        with self.assertRaisesRegex(RuntimeError, "native schedule failed"):
+            scheduler.schedule()
+        self.assertFalse(scheduler._tree_single_prefill)
+        self.assertFalse(scheduler._tree_decode_only)
+        self.assertEqual(scheduler.num_spec_tokens, 15)
+        self.assertIsNotNone(helper.receipt()["failed"])
+        with self.assertRaisesRegex(ValueError, "previous finite8"):
+            scheduler.schedule()
+        self.assertEqual(scheduler.native_calls, 1)
+
+    def test_deferred_free_does_not_emit_a_success_receipt(self):
+        scheduler, helper, requests, namespace = self.make()
+        for _ in range(8):
+            scheduler.schedule()
+        request = requests[0]
+        scheduler.running.remove(request)
+        request.finished = True
+        with self.assertRaisesRegex(stock.reservation.ReservationError, "still owns"):
+            scheduler._free_request(request, delay_free_blocks=True)
+        self.assertIsNotNone(helper.active_cohort)
+        self.assertIsNone(helper.last_cohort_receipt)
+        namespace["logger"].info.assert_not_called()
+        self.assertIsNotNone(scheduler._tree_schedule_failed)
+
+    def test_missing_loaded_native_control_is_refused(self):
+        scheduler, _, _, namespace = self.make(mode="OFF")
+        base = namespace["Scheduler"]
+        base.schedule = lambda self, **kwargs: None
+        with self.assertRaisesRegex(ValueError, "lacks"):
+            prefill.validate_native_controls(scheduler)
+
+
+if __name__ == "__main__":
+    unittest.main()

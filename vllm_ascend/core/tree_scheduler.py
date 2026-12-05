@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+from vllm.logger import init_logger
 from vllm.utils.math_utils import cdiv
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.sched.output import SchedulerOutput
@@ -8,7 +9,12 @@ from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.kv_cache_interface import MambaSpec
 from vllm.v1.spec_decode.metrics import SpecDecodingStats
 
+from vllm_ascend.ascend_config import get_tree_spec_config
+from vllm_ascend.core.amtb_reservation import AdaptiveTreeReservation
+from vllm_ascend.core.tree_prefill import PROFILE, execute_once, require, validate_native_controls, validate_scope
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
+
+logger = init_logger("vllm." + __name__)
 
 
 class TreeScheduler(Scheduler):
@@ -28,8 +34,47 @@ class TreeScheduler(Scheduler):
             for manager in self.kv_cache_manager.coordinator.single_type_managers
             if not isinstance(manager.kv_cache_spec, MambaSpec)
         )
+        self._tree_finite_profile = False
+        self._tree_schedule_failed = None
+        self._amtb_reservation = None
+        self._amtb_cohort_sequence = 0
+        config = get_tree_spec_config(self.vllm_config)
+        mode, profile = getattr(config, "amtb", "OFF"), getattr(config, "amtb_profile", None)
+        require(mode in ("OFF", "ON"), "Unknown AMTB mode")
+        if profile is None:
+            require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
+            return
+        require(profile == PROFILE, "Unsupported finite8 profile")
+        self._tree_finite_profile = True
+        validate_native_controls(self)
+        validate_scope(self)
+        if mode == "ON":
+            require(self.tree_budget == 48, "Adaptive reservations require native C48")
+            self._amtb_reservation = AdaptiveTreeReservation(self.kv_cache_manager)
+            # Explicit instance dispatch; the helper retains the original bound
+            # native allocator and calls it once. No class hook is installed.
+            self.kv_cache_manager.allocate_slots = self._amtb_reservation.allocate_slots
 
     def schedule(self, throttle_prefills: bool = False) -> SchedulerOutput:
+        if self._tree_finite_profile:
+            require(self._tree_schedule_failed is None, "A previous finite8 schedule failed; abort this engine")
+            try:
+                validate_scope(self)
+                helper = self._amtb_reservation
+                if helper is not None and helper.active_cohort is None:
+                    require(not self.running, "Running requests outside an explicit finite8 cohort")
+                    if self.waiting and getattr(self._pause_state, "name", None) == "UNPAUSED":
+                        require(len(self.waiting) == 8, "A new finite8 cohort requires exactly eight waiting requests")
+                        self._amtb_cohort_sequence += 1
+                        helper.begin_cohort(str(self._amtb_cohort_sequence), tuple(r.request_id for r in self.waiting))
+                return execute_once(
+                    self,
+                    lambda scheduler, **options: super(TreeScheduler, scheduler).schedule(**options),
+                    throttle_prefills=throttle_prefills,
+                )
+            except BaseException as exc:
+                self._mark_finite_failure(exc)
+                raise
         # Padding, KV admission, and async placeholders use the target's
         # verifier width. Workers still generate at the draft depth.
         depth = self.num_spec_tokens
@@ -40,6 +85,25 @@ class TreeScheduler(Scheduler):
             self.num_spec_tokens = depth
         output.num_spec_tokens_to_schedule = depth
         return output
+
+    def _mark_finite_failure(self, exc: BaseException) -> None:
+        self._tree_schedule_failed = type(exc).__name__ + ": " + str(exc)
+        if self._amtb_reservation is not None:
+            self._amtb_reservation.mark_failed(self._tree_schedule_failed)
+
+    def _free_request(self, request, delay_free_blocks: bool = False):
+        try:
+            result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
+            helper = self._amtb_reservation
+            if helper is not None and helper.active_cohort is not None:
+                helper.on_request_finished(request.request_id)
+                if helper.active_cohort is None:
+                    logger.info("AMTB finite8 native retirement: %s", helper.last_cohort_receipt)
+            return result
+        except BaseException as exc:
+            if self._tree_finite_profile:
+                self._mark_finite_failure(exc)
+            raise
 
     def make_spec_decoding_stats(
         self,

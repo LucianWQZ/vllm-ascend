@@ -1,0 +1,142 @@
+{
+  "schema": "public-v36-held48-layout-v1",
+  "purpose": "Exact historical prompt reproduction; exposed old HELD inputs are not a fresh HELD population",
+  "distinct_requests": 48,
+  "cohorts": 6,
+  "cohort_size": 8,
+  "rows_by_cohort": [
+    [
+      8,
+      28,
+      28,
+      32,
+      4,
+      32,
+      8,
+      4
+    ],
+    [
+      28,
+      32,
+      32,
+      4,
+      8,
+      4,
+      28,
+      8
+    ],
+    [
+      4,
+      8,
+      8,
+      28,
+      32,
+      28,
+      4,
+      32
+    ],
+    [
+      32,
+      4,
+      4,
+      8,
+      28,
+      8,
+      32,
+      28
+    ],
+    [
+      28,
+      8,
+      8,
+      32,
+      4,
+      28,
+      4,
+      32
+    ],
+    [
+      4,
+      32,
+      32,
+      8,
+      28,
+      4,
+      28,
+      8
+    ]
+  ],
+  "request_seeds_by_cohort": [
+    [
+      103242001,
+      103242002,
+      103242003,
+      103242004,
+      103242005,
+      103242006,
+      103242007,
+      103242008
+    ],
+    [
+      103242009,
+      103242010,
+      103242011,
+      103242012,
+      103242013,
+      103242014,
+      103242015,
+      103242016
+    ],
+    [
+      103242017,
+      103242018,
+      103242019,
+      103242020,
+      103242021,
+      103242022,
+      103242023,
+      103242024
+    ],
+    [
+      103242025,
+      103242026,
+      103242027,
+      103242028,
+      103242029,
+      103242030,
+      103242031,
+      103242032
+    ],
+    [
+      103242033,
+      103242034,
+      103242035,
+      103242036,
+      103242037,
+      103242038,
+      103242039,
+      103242040
+    ],
+    [
+      103242041,
+      103242042,
+      103242043,
+      103242044,
+      103242045,
+      103242046,
+      103242047,
+      103242048
+    ]
+  ],
+  "prefix_sha256": "f51ddd6a10cb1ea840699cd8e245b06c956acb3cd1f1cd0b7f82ee7a6597f130",
+  "ordered_prompt_hashes_sha256": "602026bf95a64b15b9ab3405021154969dc010af0e25910bd731467173a5a51a",
+  "historical_requests_sha256": "2fc5c27e0eb1cc8facd2805440c149ad8809fd1c314d1246caca2488fad83522",
+  "historical_group_names_included": false,
+  "historical_outputs_or_logs_included": false,
+  "chat_template_sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+  "cpu_identity_receipt": "CPU_OLD48_IDENTITY_AUDIT.json",
+  "tokenizer_json": {
+    "algorithm": "sha256",
+    "hex": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+  }
+}
