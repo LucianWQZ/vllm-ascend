@@ -258,6 +258,137 @@ class TestAscendMergedColumnParallelLinear(BaseLinearTest):
         quant_method.create_weights.assert_called_once()
 
 
+class TestStackedLinearCheckpointLoading(unittest.TestCase):
+    """Exercise native shard validation and loading with actual CPU parameters."""
+
+    @staticmethod
+    @contextmanager
+    def _parallel_context(rank):
+        group = SimpleNamespace(world_size=2, rank_in_group=rank)
+        with (
+            patch.object(linear, "get_parallel_op", return_value=(None, rank, 2)),
+            patch("vllm.distributed.parallel_state.get_tp_group", return_value=group),
+            patch.object(linear, "_should_reshape_wo_a_to_3d", return_value=False),
+        ):
+            yield
+
+    @staticmethod
+    def _tensor(rows, offset=0):
+        return torch.arange(rows * 3, dtype=torch.float32).reshape(rows, 3) + offset
+
+    @staticmethod
+    def _load(layer, tensor, shard, name="weight"):
+        tensor.shard_id = shard
+        return list(layer.load_weights([(name, tensor)]))
+
+    def test_merged_split_checkpoint_and_bias_match_each_tp_rank(self):
+        weights = [self._tensor(4), self._tensor(6, 100)]
+        for rank in range(2):
+            with self.subTest(rank=rank), self._parallel_context(rank):
+                layer = linear.AscendMergedColumnParallelLinear(3, [4, 6], params_dtype=torch.float32)
+                self.assertEqual(layer.shard_ids, (0, 1))
+                self.assertEqual(layer.padding_size, 0)
+                self.assertEqual(layer.loaded_shard_ids, {})
+                expected = []
+                for shard, weight in enumerate(weights):
+                    self.assertEqual(self._load(layer, weight, shard), ["weight"])
+                    bias = weight[:, 0].clone()
+                    self.assertEqual(self._load(layer, bias, shard, "bias"), ["bias"])
+                    size = weight.shape[0] // 2
+                    expected.append(weight[rank * size : (rank + 1) * size])
+                torch.testing.assert_close(layer.weight, torch.cat(expected))
+                torch.testing.assert_close(layer.bias, torch.cat([w[:, 0] for w in expected]))
+                self.assertEqual(layer.loaded_shard_ids, {"weight": {0, 1}, "bias": {0, 1}})
+                self.assertEqual(layer.pop_missing_shards(), [])
+                self.assertEqual(layer.loaded_shard_ids, {})
+
+    def test_merged_fused_and_consecutive_shards_preserve_tp_mapping(self):
+        weights = [self._tensor(4), self._tensor(6, 100)]
+        for rank in range(2):
+            for shard in (None, (0, 1)):
+                with self.subTest(rank=rank, shard=shard), self._parallel_context(rank):
+                    layer = linear.AscendMergedColumnParallelLinear(3, [4, 6], bias=False)
+                    self._load(layer, torch.cat(weights), shard)
+                    expected = [w[rank * (w.shape[0] // 2) : (rank + 1) * (w.shape[0] // 2)] for w in weights]
+                    torch.testing.assert_close(layer.weight, torch.cat(expected))
+                    self.assertEqual(layer.loaded_shard_ids, {"weight": {0, 1}})
+                    self.assertEqual(layer.pop_missing_shards(), [])
+
+    def test_merged_missing_shards_reset_between_loads_and_instances(self):
+        with self._parallel_context(0):
+            first = linear.AscendMergedColumnParallelLinear(3, [4, 6], bias=False)
+            second = linear.AscendMergedColumnParallelLinear(3, [4, 6], bias=False)
+            self._load(first, self._tensor(4), 0)
+            self.assertEqual(first.pop_missing_shards(), ["weight.1"])
+            self.assertEqual(first.loaded_shard_ids, {})
+            self.assertEqual(second.loaded_shard_ids, {})
+            self._load(first, self._tensor(4, 200), 0)
+            self._load(first, self._tensor(6, 300), 1)
+            self.assertEqual(first.pop_missing_shards(), [])
+            torch.testing.assert_close(first.weight, torch.cat([self._tensor(4, 200)[:2], self._tensor(6, 300)[:3]]))
+
+    def test_merged_invalid_shards_do_not_mutate_parameter_or_ledger(self):
+        for shard in (-1, 2, "q", (1, 0), (0, 2)):
+            with self.subTest(shard=shard), self._parallel_context(0):
+                layer = linear.AscendMergedColumnParallelLinear(3, [4, 6], bias=False)
+                before = layer.weight.detach().clone()
+                with self.assertRaises(ValueError):
+                    self._load(layer, self._tensor(4), shard)
+                torch.testing.assert_close(layer.weight, before, equal_nan=True)
+                self.assertEqual(layer.loaded_shard_ids, {})
+
+    def test_qkv_split_checkpoint_tracks_replicated_kv_and_tp_queries(self):
+        for kv_heads in (1, 2):
+            weights = [self._tensor(8), self._tensor(kv_heads * 2, 100), self._tensor(kv_heads * 2, 200)]
+            for rank in range(2):
+                with self.subTest(rank=rank, kv_heads=kv_heads), self._parallel_context(rank):
+                    layer = linear.AscendQKVParallelLinear(3, 2, 4, total_num_kv_heads=kv_heads)
+                    self.assertEqual(layer.loaded_shard_ids, {})
+                    expected = []
+                    for shard, weight in zip(("q", "k", "v"), weights):
+                        self._load(layer, weight, shard)
+                        self._load(layer, weight[:, 0].clone(), shard, "bias")
+                        size = 4 if shard == "q" else 2
+                        shard_rank = rank if shard == "q" or kv_heads == 2 else 0
+                        expected.append(weight[shard_rank * size : (shard_rank + 1) * size])
+                    torch.testing.assert_close(layer.weight, torch.cat(expected))
+                    torch.testing.assert_close(layer.bias, torch.cat([w[:, 0] for w in expected]))
+                    self.assertEqual(layer.loaded_shard_ids, {"weight": {"q", "k", "v"}, "bias": {"q", "k", "v"}})
+                    self.assertEqual(layer.pop_missing_shards(), [])
+
+    def test_qkv_fused_checkpoint_records_all_shards(self):
+        weights = [self._tensor(8), self._tensor(2, 100), self._tensor(2, 200)]
+        for rank in range(2):
+            with self.subTest(rank=rank), self._parallel_context(rank):
+                layer = linear.AscendQKVParallelLinear(3, 2, 4, total_num_kv_heads=1, bias=False)
+                self._load(layer, torch.cat(weights), None)
+                torch.testing.assert_close(
+                    layer.weight, torch.cat([weights[0][rank * 4 : (rank + 1) * 4], *weights[1:]])
+                )
+                self.assertEqual(layer.loaded_shard_ids, {"weight": {"q", "k", "v"}})
+                self.assertEqual(layer.pop_missing_shards(), [])
+
+    def test_qkv_partial_and_invalid_shard_records(self):
+        with self._parallel_context(0):
+            layer = linear.AscendQKVParallelLinear(3, 2, 4, total_num_kv_heads=1, bias=False)
+            self._load(layer, self._tensor(8), "q")
+            self.assertEqual(layer.pop_missing_shards(), ["weight.k", "weight.v"])
+            before = layer.weight.detach().clone()
+            for shard in ("x", 0):
+                with self.subTest(shard=shard), self.assertRaises(ValueError):
+                    self._load(layer, self._tensor(2), shard)
+                torch.testing.assert_close(layer.weight, before, equal_nan=True)
+                self.assertEqual(layer.loaded_shard_ids, {})
+
+    def test_plain_column_uses_native_weight_loader_without_stacked_ledger(self):
+        weight = self._tensor(8)
+        for rank in range(2):
+            with self.subTest(rank=rank), self._parallel_context(rank):
+                layer = linear.AscendColumnParallelLinear(3, 8, bias=False)
+                layer.weight.weight_loader(layer.weight, weight)
+                torch.testing.assert_close(layer.weight, weight[rank * 4 : (rank + 1) * 4])
+
+
 class TestAscendReplicatedLinear(BaseLinearTest):
     def test_init_disable_tp(self):
         linear = AscendReplicatedLinear(
