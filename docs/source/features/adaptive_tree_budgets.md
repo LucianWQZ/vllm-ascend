@@ -11,7 +11,9 @@ The public switch is `additional_config.tree_spec_config.amtb`, default `OFF`.
 `ON` requires `amtb_profile="finite8_15_32_v1"`, physical budget/capacity 48,
 the Qwen3.8-27B Target with Qwen3.8-27B-DFlash2 in BF16, TP2, greedy, H15, Pool64,
 eager execution, context 2048, synchronous scheduling, no prefix caching,
-and `max_num_seqs=8`. Unsupported configuration is rejected before activation.
+Mamba cache mode `none`, ReplaySSM disabled, and `max_num_seqs=8`. The pinned
+core’s Ascend align/ReplaySSM context modes are explicitly rejected; they are
+not qualified by this profile. Unsupported configuration is rejected before activation.
 Other checkpoints are not qualified. There is no automatic semantic classifier
 or answer-dependent routing. Checkpoints are supplied by the caller, not shipped
 with this repository.

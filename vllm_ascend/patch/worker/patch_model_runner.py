@@ -4,6 +4,7 @@
 import inspect
 from contextlib import AbstractContextManager
 
+import vllm.v1.worker.utils as worker_utils
 from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.gpu import model_runner as upstream
 from vllm.v1.worker.gpu.dp_utils import dispatch_cg_and_sync_dp as _dispatch_cg_and_sync_dp
@@ -31,6 +32,13 @@ def initialize_kv_cache(
     is_profiling: bool = False,
     kv_cache_allocation_context: AbstractContextManager | None = None,
 ) -> None:
+    collect_replayssm_tensors = getattr(upstream, "get_replayssm_block_copy_tensors", None)
+    legacy_tracker_sharing = callable(getattr(worker_utils, "share_replayssm_ring_trackers", None))
+    if callable(collect_replayssm_tensors) and not legacy_tracker_sharing:
+        if callable(getattr(type(self.model_state), "_ensure_align_ctx", None)) and (
+            self.model_state._align_mode or self.model_state._use_replayssm_trackers
+        ):
+            raise NotImplementedError("Ascend align/ReplaySSM requires its native-context initialization adapter.")
     # GPUWorker finalizes the PD interleave before KV cache initialization.
     self.cp_interleave = self.parallel_config.cp_kv_cache_interleave_size
     kv_cache_config = upstream.deepcopy(kv_cache_config)
@@ -212,6 +220,13 @@ def initialize_kv_cache(
         for tensor in (cache if isinstance(cache, (tuple, list)) else (cache,))
         if tensor is not None and tensor.device == self.device
     ]
+    if callable(collect_replayssm_tensors):
+        if not legacy_tracker_sharing:
+            initialize_model_cache = getattr(self.model_state, "initialize_kv_cache", None)
+            if not callable(initialize_model_cache):
+                raise RuntimeError("Native KV cache initialization requires a model-state cache owner.")
+            initialize_model_cache(self.kv_cache_config, self.block_tables)
+        self.replayssm_block_copy_tensors = collect_replayssm_tensors(self.compilation_config.static_forward_context)
     if is_profiling:
         self.kv_connector = upstream.NO_OP_KV_CONNECTOR
     else:
