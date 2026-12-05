@@ -10,7 +10,7 @@ cohorts of eight requests; it is not an unlimited-arrival serving policy.
 The public switch is `additional_config.tree_spec_config.amtb`, default `OFF`.
 `ON` requires `amtb_profile="finite8_15_32_v1"`, physical budget/capacity 48,
 the Qwen3.8-27B Target with Qwen3.8-27B-DFlash2 in BF16, TP2, greedy, H15, Pool64,
-eager execution, context2048, synchronous scheduling, no prefix caching,
+eager execution, context 2048, synchronous scheduling, no prefix caching,
 and `max_num_seqs=8`. Unsupported configuration is rejected before activation.
 Other checkpoints are not qualified. There is no automatic semantic classifier
 or answer-dependent routing. Checkpoints are supplied by the caller, not shipped
@@ -21,7 +21,7 @@ the batch drains naturally without replacement arrivals. Prefill proposals use
 15 nodes. At each actual proposal, decode request count R>=5 selects 15;
 R<=4 selects 32. The decision is frozen through construction and publication.
 This R is host metadata for the current proposal, not a prediction of the next
-Target batch. Root adds one verification/state row; capacity48 stores49 states.
+Target batch. Root adds one verification/state row; capacity 48 stores 49 states.
 
 Shared prefill isolation and common Top64 selection are used by every profiled
 comparison arm. The ON allocator reserves each request's highest successfully
@@ -100,9 +100,9 @@ python benchmarks/amtb/generate_columnmap.py --self-test
 python benchmarks/amtb/generate_columnmap.py --generate --mode reproduce-v36-held48 --output ./columnmap_v36
 ```
 
-The explicit48-request layout reconstructs every old prompt, tokenizer input,
+The explicit 48-request layout reconstructs every old prompt, tokenizer input,
 and dual reference conversion exactly in the CPU identity audit. New seed mode
-is a same-family retest, not a reconstruction of those48 requests. No answers
+is a same-family retest, not a reconstruction of those 48 requests. No answers
 are fed to the model. Use the same runner with role `OFF`, `ON`, `STATIC15`, or
 `STATIC32`; actual device qualification of this new port is pending. Current
 runner status is printed on default invocation; it must not be mistaken for a
@@ -147,22 +147,32 @@ physical capacity, and actual admitted request count are separate observations.
 
 ## Historical evidence, not measurements of this port
 
-The frozen prototype used48 new requests in6 independent finite cohorts with
+The frozen prototype used 48 new requests in 6 independent finite cohorts with
 2 technical repetitions. Its complete hot clock included production prepare,
 begin, generation, and retirement with both TP devices drained. Cold model
 loading and compilation were separate. This is not a continuous online-arrival
 throughput result.
 
-| Configuration | Token/s | Relative to native48 |
+| Configuration | Token/s | Relative to native 48 |
 |---|---:|---:|
-| Native fixed48 nodes | 173.052 | baseline |
-| Dynamic15 to32 nodes | 229.670 | +32.72% |
-| Native fixed15 nodes | 230.733 | +33.33% |
+| Native fixed 48 nodes | 173.052 | baseline |
+| Dynamic 15 to 32 nodes | 229.670 | +32.72% |
+| Native fixed 15 nodes | 230.733 | +33.33% |
 
-Dynamic versus native15 was -0.46%; its interval crossed zero. Dynamic switching
+Dynamic versus native 15 was -0.46%; its interval crossed zero. Dynamic switching
 has not demonstrated stable additional benefit over the best measured static
 configuration. These figures select a candidate; they do not qualify this
 newly integrated commit. Current-port results will be reported separately.
+
+Input reconstruction and model correctness are separate checks. The frozen
+model report records exact task success for all 48 historical requests on
+all four arms, including every warm and measured return; no failed task was
+removed from that comparison. Earlier development did retain failures,
+including one comma/pipe formatting error in 16 CSV warmup returns and a
+Python task answered incorrectly by every compared arm. Those different
+development populations are outside this frozen CSV confirmation. Their
+failures do not qualify or invalidate new-port outputs, which need their own
+checks.
 
 ## GSM8K migration: research, not yet device-qualified
 
