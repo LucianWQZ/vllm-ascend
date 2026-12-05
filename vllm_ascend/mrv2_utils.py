@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import os
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
 import vllm.envs as envs_vllm
@@ -84,9 +86,30 @@ def use_v2_model_runner(vllm_config: VllmConfig) -> bool:
     * draft_model speculative decoding
     * p-eagle (``eagle`` / ``eagle3`` with ``parallel_drafting``)
 
-    Set ``VLLM_USE_V2_MODEL_RUNNER=0`` to force V1.
+    Set ``VLLM_USE_V2_MODEL_RUNNER=0`` to force V1 on cores that still
+    provide the V1 runner. V2-only cores reject configurations requiring V1.
     """
-    env_override = envs_vllm.VLLM_USE_V2_MODEL_RUNNER
+    env_override = getattr(envs_vllm, "VLLM_USE_V2_MODEL_RUNNER", None)
+    v1_available = (
+        find_spec("vllm.v1.worker.gpu_model_runner") is not None
+        and find_spec("vllm.v1.worker.gpu_input_batch") is not None
+    )
+    if not v1_available:
+        # Newer cores removed this getter and only accept the redundant value
+        # "1" in their own environment validation. Do not silently select a
+        # runner that those cores no longer provide.
+        if env_override is False or os.environ.get("VLLM_USE_V2_MODEL_RUNNER") not in (None, "1"):
+            raise ValueError("Model Runner V1 is unavailable in this vLLM core; unset VLLM_USE_V2_MODEL_RUNNER.")
+        unsupported = _v2_blacklist(vllm_config)
+        if unsupported:
+            raise ValueError(
+                "Model Runner V2 does not yet support "
+                + ", ".join(unsupported)
+                + "; this vLLM core does not provide a V1 fallback."
+            )
+        logger.info_once("This vLLM core only provides Model Runner V2.")
+        return True
+
     if env_override is not None:
         logger.info_once(
             "VLLM_USE_V2_MODEL_RUNNER=%s is set; using Model Runner %s.",
