@@ -481,9 +481,10 @@ def qualify(services, bygroup, oracle, eos_ids, workload="columnmap"):
             outputs = {row["request_id"]: row for row in returned}
             inputs = batch["rendered_input_ids"]
             require(len(inputs) == len(batch["groups"]) == 8, "Complete input mapping required")
+            internal_by_external = {external: internal for internal, external in batch["request_id_mapping"].items()}
             batch["requests"] = []
-            for group, internal_id, input_ids in zip(batch["groups"], batch["ids"], inputs):
-                request, output = bygroup[group], outputs[internal_id]
+            for group, external_id, input_ids in zip(batch["groups"], batch["ids"], inputs):
+                request, output = bygroup[group], outputs[external_id]
                 require(output["input_token_ids"] == input_ids, "Actual rendered input IDs differ")
                 require(
                     output["finished"] is True and len(output["outputs"]) == 1, "One completed greedy output required"
@@ -515,7 +516,8 @@ def qualify(services, bygroup, oracle, eos_ids, workload="columnmap"):
                 batch["requests"].append(
                     dict(
                         group=group,
-                        internal_request_id=internal_id,
+                        internal_request_id=internal_by_external[external_id],
+                        external_request_id=external_id,
                         returned_output_tokens=len(token_ids),
                         output_tokens_before_terminal=len(token_ids) if terminal is None else terminal,
                         structural_passed=True,
