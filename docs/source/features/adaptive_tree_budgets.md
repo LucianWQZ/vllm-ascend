@@ -59,6 +59,36 @@ core really contains these leaves. The companion patch can be removed when the
 upstream scheduler offers equivalent admission hooks. It is not fetched from a
 private experiment directory.
 
+### Optional compiler temporary directories on NFS
+
+The Ascend Triton compiler loads callback libraries from its temporary directory.
+On NFS, an open library can leave a `.nfs` file and cause native cleanup to fail
+with `ENOTEMPTY`. For a caller-owned temporary directory on this filesystem, the
+repository includes an explicit, inherited Python startup hook:
+
+```bash
+export AMTB_NFS_COMPILER_TASK_ROOT="$PWD/amtb-runs"
+mkdir -p "$AMTB_NFS_COMPILER_TASK_ROOT"
+export TMPDIR="$(mktemp -d "$AMTB_NFS_COMPILER_TASK_ROOT/compiler.XXXXXXXX")"
+export AMTB_NFS_COMPILER_TEMP_DIR="$TMPDIR"
+export PYTHONPATH="$PWD/benchmarks/amtb/bootstrap${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+Apply the same environment to every comparison arm before starting Python.
+The hook changes only the compiler's local `tempfile` reference. It defers
+cleanup only after `ENOTEMPTY` with at most 64 remaining regular `.nfs` files,
+or resolves a bounded empty-directory metadata race. Other cleanup and compiler
+errors propagate. It changes no compiler arithmetic, global `tempfile`, or
+installed SDK file, and performs no background deletion. The temporary directory
+must be an exact, strict descendant of the declared task root. Use a fresh
+caller-owned directory and ordinary Python startup; `-I`, `-E`, or `-S` disable
+this explicit hook. Without `AMTB_NFS_COMPILER_TEMP_DIR` it does not import the
+backend. Its SDK-free checks are:
+
+```bash
+python3 -I -S -B benchmarks/amtb/bootstrap/test_compiler_temp.py
+```
+
 ## CSV transformation workload
 
 Each independent request supplies one CSV table and asks for its columns in
