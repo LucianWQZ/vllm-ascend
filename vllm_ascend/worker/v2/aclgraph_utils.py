@@ -16,6 +16,7 @@
 # limitations under the License.
 # This file is a part of the vllm-ascend project.
 #
+import inspect
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import replace
@@ -95,13 +96,18 @@ class ModelAclGraphManager(ModelCudaGraphManager):
         varlen_decode: bool = False,
         ubatch_runner: UBatchRunner | None = None,
     ):
-        # vLLM main (#51700) passes the microbatch runner into the graph
-        # manager.
+        parent_parameters = inspect.signature(super().__init__).parameters
+        if "decode_query_lens" in parent_parameters:
+            decode_shape = vllm_config.get_decode_cudagraph_query_lens(decode_query_len)
+        elif "decode_query_len" in parent_parameters:
+            decode_shape = decode_query_len
+        else:
+            raise TypeError("Unsupported upstream graph-manager decode-query protocol")
         super().__init__(
             vllm_config,
             device,
             cudagraph_mode,
-            decode_query_len,
+            decode_shape,
             lora_capture_cases=lora_capture_cases,
             varlen_decode=varlen_decode,
             ubatch_runner=ubatch_runner,

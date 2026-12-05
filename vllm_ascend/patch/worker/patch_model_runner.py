@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vllm-ascend project
 
+import inspect
 from contextlib import AbstractContextManager
 
 from vllm.v1.kv_cache_interface import KVCacheConfig
@@ -150,17 +151,20 @@ def initialize_kv_cache(
             self.compilation_config.cudagraph_mode,
             piecewise_capture_available=piecewise_capture_available,
         )
-    # vLLM #60517 removed the `tensor_parallel_size` parameter on main.
-    cudagraph_mode = self.compilation_config.resolve_cudagraph_mode_and_sizes(
+    resolve_cudagraph_mode = self.compilation_config.resolve_cudagraph_mode_and_sizes
+    resolve_kwargs = {}
+    # V2-only cores no longer accept the legacy runner-selection keyword.
+    if "use_v2_model_runner" in inspect.signature(resolve_cudagraph_mode).parameters:
+        resolve_kwargs["use_v2_model_runner"] = True
+    cudagraph_mode = resolve_cudagraph_mode(
         attn_cg_support.min_cg_support,
         attn_cg_support.min_cg_attn_backend,
         self.decode_query_len,
-        use_v2_model_runner=True,
         kv_cache_config=self.kv_cache_config,
         max_num_reqs=self.max_num_reqs,
         is_profiling=is_profiling,
         piecewise_capture_available=piecewise_capture_available,
-        **{},
+        **resolve_kwargs,
     )
     self.cudagraph_manager = upstream.ModelCudaGraphManager(
         self.vllm_config,
