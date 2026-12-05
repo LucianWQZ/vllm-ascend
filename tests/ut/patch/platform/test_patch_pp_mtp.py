@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
+import inspect
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+from vllm import SamplingParams
 from vllm.config.model import ModelConfig
+from vllm.v1.core.sched import scheduler as scheduler_module
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.engine.core import EngineCore
-from vllm.v1.sample.rejection_sampler import PLACEHOLDER_TOKEN_ID
+from vllm.v1.request import Request
 from vllm.v1.structured_output import StructuredOutputManager
 
 from vllm_ascend.patch.platform.patch_pp_mtp import (
@@ -25,7 +29,23 @@ from vllm_ascend.patch.platform.patch_pp_mtp import (
     _use_pp_mtp_runtime_patch,
 )
 from vllm_ascend.utils import vllm_version_is
-from vllm_ascend.worker.v1.model_runner import NPUModelRunner
+
+
+@pytest.fixture
+def legacy_model_runner():
+    if importlib.util.find_spec("vllm.v1.worker.gpu_model_runner") is None:
+        pytest.skip("This core has no legacy V1 model runner")
+    from vllm_ascend.worker.v1.model_runner import NPUModelRunner
+
+    return NPUModelRunner
+
+
+def _native_resumed_kwargs():
+    return (
+        {"resumed_reqs": []}
+        if "resumed_reqs" in inspect.signature(Scheduler._make_cached_request_data).parameters
+        else {}
+    )
 
 
 @pytest.mark.parametrize(
@@ -160,13 +180,14 @@ def test_pp_ipc_cached_request_data_carries_confirmed_token_for_sync_and_async(
         num_computed_tokens=2,
         num_output_tokens=1,
         num_output_placeholders=0,
+        is_prefill_chunk=False,
     )
     blocks = SimpleNamespace(get_block_ids=lambda allow_none: ([0],))
 
     cached_reqs_data = Scheduler._make_cached_request_data(
         scheduler,
         running_reqs=[request],
-        resumed_reqs=[],
+        **_native_resumed_kwargs(),
         num_scheduled_tokens={"req-0": 3},
         spec_decode_tokens={"req-0": [101, 102]},
         req_to_new_blocks={"req-0": blocks},
@@ -202,13 +223,14 @@ def test_pp_ipc_cached_request_data_fills_empty_confirmed_token_only_for_async(
         num_computed_tokens=3,
         num_output_tokens=1,
         num_output_placeholders=0,
+        is_prefill_chunk=False,
     )
     blocks = SimpleNamespace(get_block_ids=lambda allow_none: ([0],))
 
     cached_reqs_data = Scheduler._make_cached_request_data(
         scheduler,
         running_reqs=[request],
-        resumed_reqs=[],
+        **_native_resumed_kwargs(),
         num_scheduled_tokens={"req-0": 2},
         spec_decode_tokens={"req-0": [101, 102]},
         req_to_new_blocks={"req-0": blocks},
@@ -220,13 +242,16 @@ def test_pp_ipc_cached_request_data_fills_empty_confirmed_token_only_for_async(
 
 def test_pp_ipc_sampled_token_handoff_advances_async_non_last_rank_state(
     monkeypatch,
+    legacy_model_runner,
 ):
+    from vllm.v1.sample.rejection_sampler import PLACEHOLDER_TOKEN_ID
+
     monkeypatch.setattr(
         "vllm_ascend.worker.v1.model_runner.get_pp_group",
         lambda: SimpleNamespace(is_last_rank=False),
     )
 
-    runner = NPUModelRunner.__new__(NPUModelRunner)
+    runner = legacy_model_runner.__new__(legacy_model_runner)
     runner.is_kv_producer = False
     runner.is_kv_consumer = False
     runner.use_async_scheduling = True
@@ -277,13 +302,14 @@ def test_pp_ipc_sampled_token_handoff_advances_async_non_last_rank_state(
 
 def test_pp_ipc_sampled_token_handoff_keeps_sync_path_on_scheduler_tokens(
     monkeypatch,
+    legacy_model_runner,
 ):
     monkeypatch.setattr(
         "vllm_ascend.worker.v1.model_runner.get_pp_group",
         lambda: SimpleNamespace(is_last_rank=False),
     )
 
-    runner = NPUModelRunner.__new__(NPUModelRunner)
+    runner = legacy_model_runner.__new__(legacy_model_runner)
     runner.is_kv_producer = False
     runner.is_kv_consumer = False
     runner.use_async_scheduling = False
@@ -430,6 +456,7 @@ def test_pp_mtp_spec_tokens_remain_unconstrained_during_reasoning(monkeypatch):
         is_finished=lambda: False,
         use_structured_output=True,
         all_token_ids=[200],
+        _all_token_ids=[200],
         structured_output_request=SimpleNamespace(
             grammar=SimpleNamespace(validate_tokens=validate_grammar),
             reasoning_ended=False,
@@ -440,7 +467,9 @@ def test_pp_mtp_spec_tokens_remain_unconstrained_during_reasoning(monkeypatch):
     monkeypatch.setattr(
         manager,
         "_get_reasoner",
-        lambda _request: SimpleNamespace(is_reasoning_end_streaming=lambda _ids, _tokens: False),
+        lambda _request: SimpleNamespace(
+            reasoning_end_token_ids=(), is_reasoning_end_streaming=lambda _ids, _tokens: False
+        ),
     )
     scheduler = SimpleNamespace(requests={"req-0": request}, structured_output_manager=manager)
     scheduler_output = SimpleNamespace(num_scheduled_tokens={"req-0": 1})
@@ -470,14 +499,114 @@ def test_pp_ipc_cached_request_data_skips_empty_output_tokens():
         num_computed_tokens=3,
         num_output_tokens=0,
         num_output_placeholders=0,
+        is_prefill_chunk=False,
     )
     blocks = SimpleNamespace(get_block_ids=lambda allow_none: ([0],))
     cached = Scheduler._make_cached_request_data(
         scheduler,
         running_reqs=[req_empty],
-        resumed_reqs=[],
+        **_native_resumed_kwargs(),
         num_scheduled_tokens={"req-0": 2},
         spec_decode_tokens={},
         req_to_new_blocks={"req-0": blocks},
     )
     assert cached.new_token_ids == [[]]
+
+
+@pytest.mark.parametrize("use_pp,use_v2", [(False, False), (True, True), (True, False)])
+@pytest.mark.parametrize("keyword_arguments", [False, True])
+def test_actual_native_cached_data_preserves_iteration_details(monkeypatch, use_pp, use_v2, keyword_arguments):
+    scheduler_type = scheduler_module.Scheduler
+    native = inspect.unwrap(scheduler_type._make_cached_request_data)
+    if "iteration_details" not in inspect.signature(native).parameters:
+        pytest.skip("Native scheduler has no iteration-details protocol")
+    from vllm.v1.core.sched.output import IterationDetails
+
+    monkeypatch.setattr(scheduler_type, "_make_cached_request_data", native)
+    _patch_scheduler_make_cached_request_data()
+    scheduler = SimpleNamespace(
+        use_pp=use_pp,
+        vllm_config=SimpleNamespace(kv_transfer_config=None, use_v2_model_runner=use_v2),
+        scheduler_config=SimpleNamespace(async_scheduling=True),
+    )
+    request = Request("decode", [11, 12], SamplingParams(max_tokens=8), None)
+    request.append_output_token_ids(13)
+    request.num_computed_tokens = 3
+    prefill = Request("prefill", [21, 22], SamplingParams(max_tokens=8), None)
+    prefill.is_prefill_chunk = True
+    prefill.num_computed_tokens = 1
+    running = [request, prefill]
+    counts = {"decode": 2, "prefill": 1}
+    blocks = {req.request_id: SimpleNamespace(get_block_ids=lambda allow_none: ([0],)) for req in running}
+    details = IterationDetails()
+    if keyword_arguments:
+        result = scheduler_type._make_cached_request_data(
+            scheduler,
+            running_reqs=running,
+            num_scheduled_tokens=counts,
+            spec_decode_tokens={},
+            req_to_new_blocks=blocks,
+            iteration_details=details,
+        )
+    else:
+        result = scheduler_type._make_cached_request_data(
+            scheduler, running, counts, {}, blocks, iteration_details=details
+        )
+    assert result.req_ids == ["decode", "prefill"]
+    assert result.num_computed_tokens == [3, 1]
+    assert details.num_decode_requests == 1
+    assert details.num_decode_tokens == 2
+    assert scheduler.scheduler_config.async_scheduling is True
+    assert result.new_token_ids == ([[13], [22]] if use_pp and not use_v2 else [])
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_cached_native_body_typeerror_is_not_retried_and_restores_async(monkeypatch, active):
+    scheduler_type = scheduler_module.Scheduler
+    calls = []
+    failure = TypeError("native cached-data body failed")
+
+    def native(self, running_reqs, num_scheduled_tokens, spec_decode_tokens, req_to_new_blocks, iteration_details=None):
+        calls.append((self.scheduler_config.async_scheduling, iteration_details))
+        raise failure
+
+    monkeypatch.setattr(scheduler_type, "_make_cached_request_data", native)
+    _patch_scheduler_make_cached_request_data()
+    scheduler = SimpleNamespace(
+        use_pp=active,
+        vllm_config=SimpleNamespace(kv_transfer_config=None, use_v2_model_runner=False),
+        scheduler_config=SimpleNamespace(async_scheduling=True),
+    )
+    details = object()
+    with pytest.raises(TypeError) as caught:
+        scheduler_type._make_cached_request_data(scheduler, [], {}, {}, {}, iteration_details=details)
+    assert caught.value is failure
+    assert calls == [(not active, details)]
+    assert scheduler.scheduler_config.async_scheduling is True
+
+
+def test_cached_legacy_resumed_payload_and_async_repair_are_preserved(monkeypatch):
+    scheduler_type = scheduler_module.Scheduler
+    running = SimpleNamespace(all_token_ids=[10, 11], num_output_tokens=1)
+    resumed = SimpleNamespace(all_token_ids=[20, 21], num_output_tokens=1)
+    calls = []
+
+    def legacy(self, running_reqs, resumed_reqs, num_scheduled_tokens, spec_decode_tokens, req_to_new_blocks):
+        calls.append((running_reqs, resumed_reqs, self.scheduler_config.async_scheduling))
+        return SimpleNamespace(new_token_ids=[[], []])
+
+    monkeypatch.setattr(scheduler_type, "_make_cached_request_data", legacy)
+    _patch_scheduler_make_cached_request_data()
+    scheduler = SimpleNamespace(
+        use_pp=True,
+        vllm_config=SimpleNamespace(kv_transfer_config=None, use_v2_model_runner=False),
+        scheduler_config=SimpleNamespace(async_scheduling=True),
+    )
+    result = scheduler_type._make_cached_request_data(scheduler, [running], [resumed], {}, {}, {})
+    assert calls == [([running], [resumed], False)]
+    assert result.new_token_ids == [[11], [21]]
+    assert scheduler.scheduler_config.async_scheduling is True
+    with pytest.raises(TypeError):
+        scheduler_type._make_cached_request_data(scheduler, [running], {}, {}, {}, iteration_details=object())
+    assert len(calls) == 1
+    assert scheduler.scheduler_config.async_scheduling is True

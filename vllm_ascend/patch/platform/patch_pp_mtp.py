@@ -25,6 +25,7 @@ before consuming the older output, so updating ``request.spec_token_ids`` from
 from __future__ import annotations
 
 import copy
+import inspect
 from functools import wraps
 from itertools import chain
 
@@ -162,36 +163,30 @@ def _patch_scheduler_make_cached_request_data() -> None:
         return
 
     original_make_cached = Scheduler._make_cached_request_data
+    original_signature = inspect.signature(original_make_cached)
 
     @wraps(original_make_cached)
-    def _patched_make_cached_request_data(
-        self,
-        running_reqs,
-        resumed_reqs,
-        num_scheduled_tokens,
-        spec_decode_tokens,
-        req_to_new_blocks,
-    ):
-        saved_async = self.scheduler_config.async_scheduling
+    def _patched_make_cached_request_data(self, *args, **kwargs):
         use_pp_ipc_runtime_patch = _use_pp_ipc_runtime_patch(
             getattr(self, "vllm_config", None),
             getattr(self, "use_pp", False),
         )
+        if not use_pp_ipc_runtime_patch:
+            return original_make_cached(self, *args, **kwargs)
+
+        arguments = original_signature.bind(self, *args, **kwargs).arguments
+        running_reqs = arguments["running_reqs"]
+        # Current V2 sends resumed requests through NewRequestData instead of
+        # including a separate resumed_reqs payload in cached request data.
+        resumed_reqs = arguments.get("resumed_reqs", ())
+        saved_async = self.scheduler_config.async_scheduling
         try:
-            if use_pp_ipc_runtime_patch:
-                self.scheduler_config.async_scheduling = False
-            cached_reqs_data = original_make_cached(
-                self,
-                running_reqs,
-                resumed_reqs,
-                num_scheduled_tokens,
-                spec_decode_tokens,
-                req_to_new_blocks,
-            )
+            self.scheduler_config.async_scheduling = False
+            cached_reqs_data = original_make_cached(self, *args, **kwargs)
         finally:
             self.scheduler_config.async_scheduling = saved_async
 
-        if not saved_async or not use_pp_ipc_runtime_patch or not cached_reqs_data.new_token_ids:
+        if not saved_async or not cached_reqs_data.new_token_ids:
             return cached_reqs_data
 
         for req_index, req in enumerate(chain(running_reqs, resumed_reqs)):
