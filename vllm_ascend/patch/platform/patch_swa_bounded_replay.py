@@ -48,6 +48,7 @@ is inert on a pin that predates #56227 -- see ``_upstream_carries_replay_start``
 import dataclasses
 import functools
 import inspect
+from importlib.util import find_spec
 
 from vllm.logger import logger
 from vllm.v1.core.sched.output import CachedRequestData
@@ -61,6 +62,14 @@ _EXPECTED_PARAMETERS = (
     "spec_decode_tokens",
     "req_to_new_blocks",
 )
+
+
+def _v1_runner_available() -> bool:
+    """V2-only cores deliver resumed requests through NewRequestData."""
+    return (
+        find_spec("vllm.v1.worker.gpu_model_runner") is not None
+        and find_spec("vllm.v1.worker.gpu_input_batch") is not None
+    )
 
 
 def _upstream_carries_replay_start() -> bool:
@@ -150,7 +159,7 @@ def _patch_make_cached_request_data() -> None:
     Scheduler._make_cached_request_data = _make_cached_request_data
 
 
-if _upstream_carries_replay_start():
+if _v1_runner_available() and _upstream_carries_replay_start():
     # vLLM loads general plugins in the engine-core process and in every worker
     # (``load_general_plugins``), so this module reaches both sides of the
     # msgpack boundary -- the encoder needs the field declared to write it, the
@@ -160,5 +169,5 @@ if _upstream_carries_replay_start():
     logger.debug_once("SWA bounded replay: CachedRequestData.replay_start declared and filled from resumed requests.")
 else:
     logger.debug_once(
-        "SWA bounded replay: this vLLM pin predates the feature; the resumed-request replay start is not patched."
+        "SWA bounded replay: no applicable V1 replay transport; the upstream V2 request path is unchanged."
     )
