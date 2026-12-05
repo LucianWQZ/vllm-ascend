@@ -18,9 +18,12 @@
 #
 """Unit tests for the V2 DFlash2 speculator (worker/v2/spec_decode/dflash2)."""
 
+import ast
+import inspect
+import textwrap
 from contextlib import nullcontext
 from dataclasses import make_dataclass
-from types import SimpleNamespace
+from types import FunctionType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -587,7 +590,9 @@ def test_dflash_attention_uses_only_draft_layers_and_int32_slots(monkeypatch, ac
     monkeypatch.setattr(DFlashSpeculator, "set_attn", MagicMock())
     monkeypatch.setattr(dflash_module, "get_layers_from_vllm_config", lambda *args: layers)
     # set_attn installs an upstream callback; restore it after this test.
-    monkeypatch.setattr(dflash_module.dflash_speculator, "prepare_dflash_inputs", object())
+    monkeypatch.setattr(
+        dflash_module.dflash_speculator, "prepare_dflash_inputs", dflash_module.dflash_speculator.prepare_dflash_inputs
+    )
 
     speculator.set_attn(None, cache, None, None, None)
 
@@ -599,6 +604,26 @@ def test_dflash_attention_uses_only_draft_layers_and_int32_slots(monkeypatch, ac
     assert torch.count_nonzero(speculator._context_slot_mappings) == 0
 
 
+def _dflash_args_for_callback(callback, inputs):
+    if "block_stride" in inspect.signature(callback).parameters:
+        return [*inputs[:18], inputs[17], *inputs[18:]]
+    return inputs
+
+
+def _set_dflash_native_protocol(monkeypatch, with_stride):
+    parameters = list(inspect.signature(dflash_module.dflash_speculator.prepare_dflash_inputs).parameters.values())
+    parameters = [parameter for parameter in parameters if parameter.name != "block_stride"]
+    if with_stride:
+        position = next(i for i, parameter in enumerate(parameters) if parameter.name == "cp_rank")
+        parameters.insert(position, inspect.Parameter("block_stride", inspect.Parameter.POSITIONAL_OR_KEYWORD))
+
+    def native_protocol(*args, **kwargs):
+        pytest.fail("The factory must call the Ascend leaf, not the replaced native helper")
+
+    native_protocol.__signature__ = inspect.Signature(parameters)
+    monkeypatch.setattr(dflash_module.dflash_speculator, "prepare_dflash_inputs", native_protocol)
+
+
 def test_dflash_input_preparation_keeps_physical_and_kernel_block_sizes_separate(monkeypatch):
     kernel = MagicMock()
     monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
@@ -606,7 +631,8 @@ def test_dflash_input_preparation_keeps_physical_and_kernel_block_sizes_separate
     inputs[17] = 16  # Kernel block size, distinct from physical KV blocks.
     inputs[-1] = True  # sample_from_anchor
 
-    dflash_module.prepare_dflash_inputs_factory(128)(*inputs)
+    callback = dflash_module.prepare_dflash_inputs_factory(128)
+    callback(*_dflash_args_for_callback(callback, inputs))
 
     kernel.assert_called_once_with(*inputs, num_reqs_override=None, kv_cache_block_size=128)
 
@@ -617,9 +643,11 @@ def test_dflash_input_preparation_forwards_num_reqs_override(monkeypatch):
     kernel = MagicMock()
     monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
     inputs = [object() for _ in range(28)]
+    inputs[17] = 16
     inputs[-1] = True  # sample_from_anchor
 
-    dflash_module.prepare_dflash_inputs_factory(128)(*inputs, 5)
+    callback = dflash_module.prepare_dflash_inputs_factory(128)
+    callback(*_dflash_args_for_callback(callback, inputs), 5)
 
     kernel.assert_called_once_with(*inputs, num_reqs_override=5, kv_cache_block_size=128)
 
@@ -638,7 +666,8 @@ def test_dflash_input_preparation_restores_kernel_block_size_on_main(monkeypatch
     inputs[16] = block_table
     inputs[17] = 384  # Physical KV block size forwarded by the DFlash caller.
     inputs[-1] = True  # sample_from_anchor
-    dflash_module.prepare_dflash_inputs_factory(384, block_tables)(*inputs)
+    callback = dflash_module.prepare_dflash_inputs_factory(384, block_tables)
+    callback(*_dflash_args_for_callback(callback, inputs))
 
     restored = kernel.call_args.args[17]
     assert restored == 128
@@ -655,8 +684,226 @@ def test_dflash_input_preparation_rejects_unknown_block_table(monkeypatch):
     inputs = [object() for _ in range(28)]
     # A block table that AscendBlockTables never handed out.
     inputs[16] = torch.zeros(2, 4, dtype=torch.int32)
+    inputs[17] = 384
 
     with pytest.raises(RuntimeError, match="unknown to AscendBlockTables"):
-        dflash_module.prepare_dflash_inputs_factory(384, block_tables)(*inputs)
+        callback = dflash_module.prepare_dflash_inputs_factory(384, block_tables)
+        callback(*_dflash_args_for_callback(callback, inputs))
 
     kernel.assert_not_called()
+
+
+@pytest.mark.parametrize("with_stride", [False, True])
+def test_dflash_input_preparation_selects_native_protocol_and_reinstalls(monkeypatch, with_stride):
+    _set_dflash_native_protocol(monkeypatch, with_stride)
+    kernel = MagicMock()
+    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
+    tables = [torch.zeros(2, 6, dtype=torch.int32) for _ in range(2)]
+    inputs = [object() for _ in range(28)]
+    inputs[17] = 384
+    for table in tables:
+        block_tables = SimpleNamespace(kernel_block_sizes=[128], input_block_tables=[table])
+        callback = dflash_module.prepare_dflash_inputs_factory(384, block_tables)
+        assert ("block_stride" in inspect.signature(callback).parameters) is with_stride
+        # set_attn may replace the native helper again for another instance.
+        monkeypatch.setattr(dflash_module.dflash_speculator, "prepare_dflash_inputs", callback)
+        inputs[16] = table
+        callback(*_dflash_args_for_callback(callback, inputs), 8)
+        assert kernel.call_args.args[16] is table
+        assert kernel.call_args.args[17] == 128
+        assert kernel.call_args.kwargs == {"num_reqs_override": 8, "kv_cache_block_size": 384}
+    assert kernel.call_count == 2
+
+
+@pytest.mark.parametrize("stride", [None, False, 0, 128, 768])
+def test_dflash_input_preparation_rejects_unsupported_stride_before_writes(monkeypatch, stride):
+    _set_dflash_native_protocol(monkeypatch, True)
+    kernel = MagicMock()
+    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
+    inputs = [object() for _ in range(29)]
+    inputs[17], inputs[18] = 384, stride
+    with pytest.raises(NotImplementedError, match="contiguous physical KV blocks"):
+        dflash_module.prepare_dflash_inputs_factory(384)(*inputs)
+    kernel.assert_not_called()
+
+
+def test_dflash_input_preparation_rejects_unknown_native_protocol(monkeypatch):
+    monkeypatch.setattr(dflash_module.dflash_speculator, "prepare_dflash_inputs", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match="Unsupported native DFlash"):
+        dflash_module.prepare_dflash_inputs_factory(384)
+
+
+def test_dflash_input_preparation_does_not_swallow_leaf_typeerror(monkeypatch):
+    _set_dflash_native_protocol(monkeypatch, True)
+    kernel = MagicMock(side_effect=TypeError("leaf body error"))
+    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
+    inputs = [object() for _ in range(29)]
+    inputs[17], inputs[18] = 384, 384
+    with pytest.raises(TypeError, match="leaf body error"):
+        dflash_module.prepare_dflash_inputs_factory(384)(*inputs)
+    kernel.assert_called_once()
+
+
+def test_dflash_input_preparation_accepts_actual_native_propose_call(monkeypatch):
+    source = textwrap.dedent(inspect.getsource(DFlashSpeculator.propose))
+    tree = ast.parse(source)
+    call = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "prepare_dflash_inputs"
+    )
+    loop = next(node for node in ast.walk(tree) if isinstance(node, ast.For) and call in ast.walk(node))
+    call_index = next(i for i, node in enumerate(loop.body) if isinstance(node, ast.Expr) and node.value is call)
+    loop.body = loop.body[: call_index + 1]
+    compiled = compile(
+        ast.fix_missing_locations(ast.Module(body=[loop], type_ignores=[])), "native_dflash_propose", "exec"
+    )
+    kernel = MagicMock()
+    monkeypatch.setattr(dflash_module, "prepare_dflash_inputs_triton", kernel)
+    table = torch.zeros(2, 6, dtype=torch.int32)
+    blocks = SimpleNamespace(
+        block_sizes=[384],
+        kernel_block_sizes=[128],
+        slot_mappings=[object()],
+        input_block_tables=[table],
+        cp_rank=0,
+        cp_interleave=1,
+    )
+    worker = SimpleNamespace(
+        **{
+            name: object()
+            for name in [
+                "input_buffers",
+                "context_positions",
+                "sample_indices",
+                "sample_pos",
+                "sample_idx_mapping",
+                "temperature",
+                "seeds",
+            ]
+        },
+        block_tables=blocks,
+        draft_kv_cache_group_ids=[0],
+        attn_groups=[[SimpleNamespace(kernel_block_stride=0, kernel_block_size=128)]],
+        _context_slot_mappings=[object()],
+        dcp_size=1,
+        parallel_drafting_token_id=0,
+        num_query_per_req=16,
+        num_speculative_steps=15,
+        max_num_reqs=8,
+        max_num_tokens=256,
+        max_model_len=2048,
+        sample_from_anchor=False,
+    )
+    scope = {
+        name: object()
+        for name in [
+            "input_batch",
+            "num_sampled",
+            "num_rejected",
+            "last_sampled",
+            "next_prefill_tokens",
+            "temperature",
+            "seeds",
+        ]
+    }
+    scope.update(
+        self=worker, num_reqs=8, prepare_dflash_inputs=dflash_module.prepare_dflash_inputs_factory(384, blocks)
+    )
+    exec(compiled, scope)
+    assert kernel.call_args.args[17:21] == (128, 0, 1, 1)
+    assert kernel.call_args.kwargs == {"num_reqs_override": 8, "kv_cache_block_size": 384}
+    if "block_stride" in inspect.signature(scope["prepare_dflash_inputs"]).parameters:
+        worker.attn_groups[0][0].kernel_block_stride = 6
+        with pytest.raises(NotImplementedError, match="contiguous physical KV blocks"):
+            exec(compiled, scope)
+        kernel.assert_called_once()
+
+
+@pytest.mark.parametrize("cp_size,cp_interleave", [(1, 1), (2, 1), (2, 16), (2, 128)])
+def test_dflash_input_preparation_expanded_table_matches_native_slots(monkeypatch, cp_size, cp_interleave):
+    from vllm.v1.worker.gpu.block_table import BlockTables
+    from vllm.v1.worker.gpu.cp_utils import cp_local_slot
+
+    from vllm_ascend.ops.triton.spec_decode.prepare_dflash_inputs import _dflash_local_slot
+    from vllm_ascend.worker.v2.block_table import AscendBlockTables
+
+    # Execute the real Ascend page-ID producer; only its storage leaf is a spy.
+    physical_size, kernel_size = 384, 128
+    produced = []
+    monkeypatch.setattr(BlockTables, "append_block_ids", lambda self, req, ids, overwrite: produced.append(ids[0]))
+    tables = AscendBlockTables.__new__(AscendBlockTables)
+    tables.blocks_per_kv_block = [physical_size // kernel_size]
+    physical_ids = torch.tensor([[2, 5, 0], [7, 11, 0]], dtype=torch.int64)
+    for req, page_ids in enumerate(physical_ids[:, :2].tolist()):
+        tables.append_block_ids(req, (page_ids,), True)
+    # Unused entries are zero-initialized table padding, not allocated page 0.
+    expanded = torch.tensor([row + [0, 0, 0] for row in produced], dtype=torch.int64)
+
+    class Pointer:
+        def __init__(self, data, offset=0):
+            self.data, self.offset = data.reshape(-1), offset
+
+        def __add__(self, offset):
+            return Pointer(self.data, self.offset + offset)
+
+    class CpuTL:
+        int64 = torch.int64
+        where = staticmethod(torch.where)
+
+        @staticmethod
+        def minimum(value, other):
+            return torch.minimum(value, torch.as_tensor(other))
+
+        @staticmethod
+        def load(pointer, mask, other):
+            indices = torch.as_tensor(pointer.offset, dtype=torch.int64)
+            mask = torch.as_tensor(mask).expand_as(indices)
+            result = torch.full_like(indices, other)
+            result[mask] = pointer.data[indices[mask]]
+            return result
+
+    # Replay the actual two Triton function bodies on CPU tensors.  This checks
+    # their address arithmetic, not a second implementation of either formula.
+    def cpu_body(kernel):
+        function = kernel.fn
+        return FunctionType(function.__code__, dict(function.__globals__, tl=CpuTL))
+
+    native_slot, ascend_slot = cpu_body(cp_local_slot), cpu_body(_dflash_local_slot)
+    positions = torch.tensor(
+        [
+            0,
+            1,
+            127,
+            128,
+            383,
+            384,
+            2 * physical_size * cp_size - 1,
+            2 * physical_size * cp_size,
+            2 * physical_size * cp_size + 1,
+        ],
+        dtype=torch.int64,
+    )
+    valid = torch.ones_like(positions, dtype=torch.bool)
+    valid[-1] = False
+    pad = -1
+    for req in range(2):
+        page_ids = physical_ids[req, positions // (physical_size * cp_size)]
+        for rank in range(cp_size):
+            expected = native_slot(positions, page_ids, physical_size, physical_size, rank, cp_size, cp_interleave, pad)
+            # Native DFlash also masks invalid positions and the null page.
+            expected = torch.where(valid & (page_ids != 0), expected, pad)
+            actual = ascend_slot(
+                positions,
+                Pointer(expanded),
+                expanded.shape[1],
+                req,
+                valid,
+                kernel_size,
+                rank,
+                physical_size,
+                cp_size,
+                cp_interleave,
+                pad,
+            )
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
