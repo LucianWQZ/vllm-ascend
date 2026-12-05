@@ -65,7 +65,7 @@ REQUIRES_LILICORR = pytest.mark.skipif(not HAS_LILICORR, reason="LiLiCorr is not
 @pytest.mark.parametrize("fail", [False, True])
 def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, causal, fail):
     from vllm.compilation import backends
-    from vllm.config import AttentionConfig, CacheConfig, set_current_vllm_config
+    from vllm.config import AttentionConfig, CacheConfig, get_current_vllm_config, set_current_vllm_config
     from vllm.v1.attention import selector as selector_module
     from vllm.v1.attention.selector import AttentionSelectorConfig
     from vllm.v1.worker.gpu.spec_decode.dflash import utils as loader
@@ -100,8 +100,13 @@ def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, c
     config = config_cls(**fields)
     draft_model = SimpleNamespace(model=object(), config=draft_config.hf_config)
     target_model = SimpleNamespace(model=object())
-    monkeypatch.setattr(loader, "get_draft_load_config", lambda _: config.load_config)
-    monkeypatch.setattr(loader, "get_pp_safe_draft_load_config", lambda value: value)
+    load_config = MagicMock(return_value=config.load_config)
+    monkeypatch.setattr(loader, "get_draft_load_config", load_config)
+    # Some native loaders apply an additional PP-safe helper.  Others call
+    # get_draft_load_config directly; do not invent an API absent in that core.
+    if "get_pp_safe_draft_load_config" in vars(loader):
+        assert callable(loader.get_pp_safe_draft_load_config)
+        monkeypatch.setattr(loader, "get_pp_safe_draft_load_config", lambda value: value)
     monkeypatch.setattr(loader, "maybe_share_target_embed", lambda *_: None)
     monkeypatch.setattr(loader, "get_target_lm_head", lambda *_: None)
     monkeypatch.setattr(
@@ -117,20 +122,28 @@ def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, c
         head_size=128, block_size=128, dtype=torch.bfloat16, kv_cache_dtype="fp8", use_mla=True, use_sparse=True
     )
     initial_tag = backends.model_tag
+    model_calls = []
 
     def get_model(*, vllm_config, model_config):
+        model_calls.append(vllm_config)
         assert model_config is draft_config
+        assert vllm_config is not config
         assert vllm_config.model_config is target_config
+        assert vllm_config.load_config is config.load_config
+        assert vllm_config.attention_config is not config.attention_config
+        assert vllm_config.cache_config is not config.cache_config
         assert vllm_config.cache_config.cache_dtype == "auto"
         assert vllm_config.attention_config.use_non_causal is (not causal)
         assert backends.model_tag == "dflash_head"
         selector = target_selector._replace(
             use_mla=False, use_sparse=False, kv_cache_dtype="auto", use_non_causal=not causal
         )
+        # Model initialization owns this context in the real get_model leaf.
         with set_current_vllm_config(vllm_config):
+            assert get_current_vllm_config() is vllm_config
             assert select(None, selector) == "vllm_ascend.attention.fa_v1.AscendFlashAttentionBackend"
-        if fail:
-            raise RuntimeError("draft load failed")
+            if fail:
+                raise RuntimeError("draft load failed")
         return draft_model
 
     monkeypatch.setattr(loader, "get_model", get_model)
@@ -143,6 +156,9 @@ def test_v2_loader_selects_flash_attn_and_restores_target_context(monkeypatch, c
             expected = pytest.raises(RuntimeError, match="draft load failed") if fail else nullcontext()
             with expected:
                 assert speculator.load_draft_model(target_model, set()) is draft_model
+            load_config.assert_called_once_with(config)
+            assert len(model_calls) == 1
+            assert get_current_vllm_config() is config
             assert backends.model_tag == initial_tag
             assert select(None, target_selector) == "vllm_ascend.attention.sfa_v1.AscendSFABackend"
         assert config.model_config is target_config
