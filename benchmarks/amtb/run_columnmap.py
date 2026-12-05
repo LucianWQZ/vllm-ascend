@@ -230,9 +230,18 @@ def counter_delta(before, after):
 
 
 def render(tokenizer, row):
-    return tokenizer.apply_chat_template(
-        [{"role": "user", "content": row["text"]}], tokenize=True, add_generation_prompt=True, enable_thinking=False
+    token_ids = tokenizer.apply_chat_template(
+        [{"role": "user", "content": row["text"]}],
+        tokenize=True,
+        return_dict=False,
+        add_generation_prompt=True,
+        enable_thinking=False,
     )
+    require(
+        type(token_ids) is list and token_ids and all(type(t) is int and t >= 0 for t in token_ids),
+        "Chat template must produce one nonempty, flat list of integer token IDs",
+    )
+    return token_ids
 
 
 def release(llm, prompts, params, capture=None):

@@ -559,5 +559,35 @@ class TestActualAdaptivePublication(unittest.TestCase):
                 validate(cfg, runtime)
 
 
+class TestPublicTokenRendering(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "_public_tree_benchmark_cpu", _ROOT / "benchmarks/amtb/run_columnmap.py"
+        )
+        cls.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.runner)
+
+    def test_explicit_flat_tokens_preserve_the_user_prompt(self):
+        tokens = [248045, 12, 248046]
+
+        def apply(messages, **kwargs):
+            self.assertEqual(messages, [{"role": "user", "content": "A user question"}])
+            self.assertEqual(
+                kwargs,
+                dict(tokenize=True, return_dict=False, add_generation_prompt=True, enable_thinking=False),
+            )
+            # Current tokenizers return a mapping unless explicitly asked for IDs.
+            return tokens if kwargs.get("return_dict") is False else {"input_ids": tokens}
+
+        result = self.runner.render(SimpleNamespace(apply_chat_template=apply), {"text": "A user question"})
+        self.assertIs(result, tokens)
+
+    def test_mapping_nested_empty_and_noninteger_results_fail_before_enqueue(self):
+        for value in ({"input_ids": [1]}, [[1]], [], ["input_ids"], [True], [-1]):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "flat list"):
+                self.runner.render(SimpleNamespace(apply_chat_template=Mock(return_value=value)), {"text": "question"})
+
+
 if __name__ == "__main__":
     unittest.main()
