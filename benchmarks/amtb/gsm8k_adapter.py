@@ -9,11 +9,12 @@ import hashlib
 import io
 import json
 import random
-import re
 import unittest
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from unittest.mock import patch
+
+import regex as re
 
 COMMIT = "3101c7d5072418e28b9008a6636bde82a006892c"
 TRAIN_SHA = "17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465"

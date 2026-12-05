@@ -28,8 +28,13 @@ comparison arm. The ON allocator reserves each request's highest successfully
 allocated budget, never shrinking live state on a later lower decision. It
 requires eight initial requests and at most four owners of the larger budget.
 Native request release and complete cohort retirement are checked before reuse.
-A failure after mutation latches the instance; restart it rather than continuing
-with an assumed native state. Midflight insertion/cancellation, Graph, and
+The initial controller also requires all eight prefills to finish before any
+request retires. A one-token cap or EOS during that admission phase is outside
+this prototype's supported lifecycle and fails closed. The declared CSV
+conversion workload has longer, input-checkable expected outputs; this does
+not imply arbitrary text requests are qualified. A failure after mutation
+latches the instance; restart it rather than continuing with an assumed
+native state. Midflight insertion/cancellation, Graph, and
 unbounded arrivals are outside the declared initial scope. To return to OFF48,
 start a fresh default-OFF native instance; this does not promise an in-place
 capacity conversion or recovery from a failed worker.

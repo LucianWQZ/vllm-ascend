@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Public finite8 CSV-to-pipe data. Default dry; standard library only.
+"""Public finite8 CSV-to-pipe data. Default dry; uses the repository regex dependency.
 
 Workload and provenance are in docs/source/features/adaptive_tree_budgets.md. No historical
 request, output, experiment path, model import, or tokenizer is required.
@@ -15,12 +15,13 @@ import io
 import json
 import platform
 import random
-import re
 import sys
 import unittest
 from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
+
+import regex as re
 
 SCENE = "business_columnmap8_mixed4short4long_v1"
 ROW_COUNTS = (4, 8, 28, 32)

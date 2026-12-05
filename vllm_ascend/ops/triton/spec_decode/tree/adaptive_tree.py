@@ -9,8 +9,7 @@ build. No candidate scoring or Target verification is replaced here.
 """
 
 import torch
-import triton
-import triton.language as tl
+from vllm.triton_utils import tl, triton
 
 from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import _add_edge
 
