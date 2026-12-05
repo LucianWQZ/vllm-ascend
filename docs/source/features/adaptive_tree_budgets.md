@@ -62,20 +62,25 @@ private experiment directory.
 ## CSV transformation workload
 
 Each independent request supplies one CSV table and asks for its columns in
-reverse order, separated by literal pipes. For example, the data portion
+reverse order, separated by literal pipes. For example, the first four-row
+table in the published historical reconstruction contains
 
 ```text
 row_id,city,tier,action
-0123456789ab,Oslo,core,create
-abcdef012345,Paris,plus,update
+d97997c82d11,Osaka,Pro,Close
+d25001a944dd,Doha,Elite,Ship
+4f3c7de03a65,Tokyo,Elite,Create
+3312278081b6,Sydney,Plus,Review
 ```
 
 has the exact expected output
 
 ```text
 action|tier|city|row_id
-create|core|Oslo|0123456789ab
-update|plus|Paris|abcdef012345
+Close|Pro|Osaka|d97997c82d11
+Ship|Elite|Doha|d25001a944dd
+Create|Elite|Tokyo|4f3c7de03a65
+Review|Plus|Sydney|3312278081b6
 ```
 
 The actual prompt includes precise formatting instructions and an unrelated
