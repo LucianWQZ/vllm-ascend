@@ -496,6 +496,49 @@ def qualify(services, bygroup, oracle, eos_ids, workload="columnmap"):
     return reference
 
 
+def summarize(services):
+    """Aggregate the declared hot window; technical repeats do not add tasks."""
+    measured = [service for service in services if service["label"].startswith("MEASURE_")]
+    require(measured, "At least one completed measured service is required")
+    rows = []
+    for service in measured:
+        for batch in service["batches"]:
+            workers = batch["counter_deltas_by_TP"]
+            require(len(workers) == 2 and workers[0]["delta"] == workers[1]["delta"], "Matched TP counters required")
+            delta = workers[0]["delta"]  # The two TP ranks describe one execution.
+            rows.append(
+                dict(
+                    repetition=service["label"],
+                    cohort=batch["batch"],
+                    complete_batch_wall_s=batch["complete_batch_wall_s"],
+                    visible_tokens=sum(request["output_tokens_before_terminal"] for request in batch["requests"]),
+                    returned_tokens=sum(request["returned_output_tokens"] for request in batch["requests"]),
+                    client_batch_delivery_upper_bound_s=batch["client_delivery_bound_s"],
+                    target_forwards_including_prefill=delta["target_forwards"],
+                    decode_forwards=delta["target_forwards"] - delta["prefill_forwards"],
+                    logical_query_rows=delta["logical_query_rows"],
+                    physical_query_rows=delta["physical_query_rows"],
+                    target_r_histogram=delta["target_r_histogram"],
+                    proposal_r_budget_histogram=delta["proposal_r_budget_histogram"],
+                )
+            )
+    wall = sum(service["continuous_hot_wall_s"] for service in measured)
+    tokens = sum(row["visible_tokens"] for row in rows)
+    require(math.isfinite(wall) and wall > 0, "A finite positive full service wall is required")
+    return dict(
+        primary_metric="visible_tokens_per_complete_hot_service_second",
+        complete_hot_service_wall_s=wall,
+        visible_tokens=tokens,
+        throughput_tokens_s=tokens / wall,
+        distinct_cohorts=len({row["cohort"] for row in rows}),
+        technical_repeats=len(measured),
+        service_walls_s=[service["continuous_hot_wall_s"] for service in measured],
+        cohorts=rows,
+        independent_unit="complete cohort, or complete service when comparing a multi-cohort service",
+        client_latency_observation="batch delivery upper bound; no invented native finish timestamps",
+    )
+
+
 def execute(args, entry_start):
     require(
         args.model and args.draft and args.requests and args.batches and args.output,
@@ -631,6 +674,7 @@ def execute(args, entry_start):
             else "GSM8K_NATURAL_QUESTION_RESEARCH_NOT_GENERAL_DEVICE_SUPPORT",
             "distinct_requests": len(rows),
             "technical_repeats": args.repeats,
+            "summary": summarize(raw["services"]),
             "all_quality_before_cost_comparison": True,
             "loaded_worker_identity": loaded,
             "loaded_source_identity": sources,
@@ -658,7 +702,7 @@ def execute(args, entry_start):
             },
         }
         write_json(out / "results.json", result)
-        return {"passed": True, "output": str(out), "model_run": True}
+        return {"passed": True, "output": str(out), "model_run": True, "summary": result["summary"]}
     except BaseException as exc:
         if not raw_path.exists():
             preserve_raw()
