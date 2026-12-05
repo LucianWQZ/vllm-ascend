@@ -1,0 +1,4 @@
+pr: 1
+entries:
+  - category: feature
+    text: Added an opt-in experimental DFlash2 tree runtime with an explicit pinned core dependency.
