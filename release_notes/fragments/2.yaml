@@ -1,0 +1,4 @@
+pr: 2
+entries:
+  - category: feature
+    text: Added default-off experimental adaptive draft-tree budgets for isolated finite batches, with public CSV reproduction and a separate GSM8K research adapter.

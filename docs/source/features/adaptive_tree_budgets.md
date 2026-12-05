@@ -77,7 +77,7 @@ The actual prompt includes precise formatting instructions and an unrelated
 worked example; the generator retains its exact bytes. One finite batch has
 eight tables with row counts [4,4,8,8,28,28,32,32], four short and four long.
 Each row is data within a request. Row count is not R. No requests replenish a
-finished slot. Output caps are256 for4/8-row tables and1024 for28/32-row tables.
+finished slot. Output caps are 256 for 4/8-row tables and 1024 for 28/32-row tables.
 The vocabulary, draw order, seeds, expected conversion, and cap checks are
 published in `benchmarks/amtb/generate_columnmap.py`.
 
@@ -101,6 +101,34 @@ successful model measurement. Model and draft paths are explicit user arguments.
 ```bash
 python benchmarks/amtb/run_columnmap.py --role OFF --model ./target --draft ./draft --requests ./columnmap_v36/requests.json --batches ./columnmap_v36/batches.json --output ./off48 --run
 ```
+
+For a small smoke run, generate one new, explicitly developmental cohort and
+use the same backend with one warmup and one measured pass. Select two idle,
+authorized NPU chips through the standard runtime device setting first:
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1
+python benchmarks/amtb/generate_columnmap.py --generate --cohorts 1 --seed 12345 --layout-seed 67890 --output ./columnmap_smoke
+python benchmarks/amtb/run_columnmap.py --role OFF --model ./target --draft ./draft --requests ./columnmap_smoke/requests.json --batches ./columnmap_smoke/batches.json --warmup-cohorts 1 --repeats 1 --output ./smoke_off48 --run
+python benchmarks/amtb/run_columnmap.py --role ON --model ./target --draft ./draft --requests ./columnmap_smoke/requests.json --batches ./columnmap_smoke/batches.json --warmup-cohorts 1 --repeats 1 --reference ./smoke_off48/results.json --output ./smoke_on --run
+```
+
+The formal reconstruction command above uses six historical cohorts and the
+runner's default two technical repetitions; run each role in a fresh engine,
+with the same files and warmup count. Balance role order in complete repeated
+runs. `--reference` checks full output IDs, text, and finish against a completed
+matched-input role. It is not an answer shortcut. Historical inputs are now
+regression data, not a new independent confirmation population.
+
+The primary current-run metric is the complete hot finite-service wall after
+warmup: request preparation, enqueue/resume, all generation, each cohort's
+required retirement checks, and both TP drains are inside it. A loaded engine
+serves multiple fully drained cohorts. Cold model initialization, one-time
+source audit, deployment preparation, and offline grading/export are reported
+separately. These clocks differ from the old four-stage prototype clock and
+must not inherit its percentage. No per-request completion timestamps are
+invented: the current runner reports the client delivery bound available from
+its batch API.
 
 Both TP workers expose a named status/drain RPC. The runner checks the actual
 capacity, loaded source, budget publications, Target R/Query counters, native
@@ -126,6 +154,39 @@ has not demonstrated stable additional benefit over the best measured static
 configuration. These figures select a candidate; they do not qualify this
 newly integrated commit. Current-port results will be reported separately.
 
-GSM8K uses separate question-only data adaptation and offline numeric grading.
-Its natural finite8/BS1 migration and full-token equivalence are not yet
-validated. CSV results do not establish general mathematical reasoning gains.
+## GSM8K migration: research, not yet device-qualified
+
+The same finite8 execution constraints can carry question-only requests;
+GSM8K is explicitly identified as a separate workload, without CSV metadata.
+The adapter validates the official file hash, excludes previously prepared
+question IDs, and freezes 16 training questions with seed 20261205 before any
+model results. Each question is one request; batch order is random and fixed,
+with natural EOS and no replenishment. Questions alone enter the prompt;
+answers remain in a separate file read only after generation and raw export.
+
+```bash
+git clone https://github.com/openai/grade-school-math.git
+git -C grade-school-math checkout 3101c7d5072418e28b9008a6636bde82a006892c
+python benchmarks/amtb/gsm8k_adapter.py --self-test
+python benchmarks/amtb/gsm8k_adapter.py --prepare --train ./grade-school-math/grade_school_math/data/train.jsonl --exclude-official-ids benchmarks/amtb/gsm8k_known_official_ids.json --seed 20261205 --output ./gsm8k_dev16
+python benchmarks/amtb/run_columnmap.py --run --workload gsm8k-natural --role OFF --model ./target --draft ./draft --requests ./gsm8k_dev16/requests.json --batches ./gsm8k_dev16/batches.json --oracles ./gsm8k_dev16/oracles.json --warmup-cohorts 2 --repeats 2 --output ./gsm8k_off48
+```
+
+Repeat with `--role ON`, `STATIC32`, and `STATIC15`, distinct output paths,
+and `--reference ./gsm8k_off48/results.json`. All use the same question-only
+chat template with thinking disabled, greedy decoding, and a 512-token cap.
+The official training and test hashes, sampling rule, and numeric extraction
+are in the adapter. This small training subset is developmental; it is not a
+full official GSM8K score or an independent held-out claim. The conservative
+exclusion list covers known prepared populations, not every possible prior use.
+
+Strict full-token/EOS/finish equality and numeric answer accuracy are separate.
+Shared math errors and extraction failures stay in the results; they are not
+removed to improve performance. Normal exceptions after model construction
+preserve all returned outputs in `raw_results.json` before task or cross-role
+validation. Cold initialization failure or a forced process kill cannot
+promise a complete raw export. A failed run is not a qualified speed result.
+
+Natural finite8 model migration is pending. BS1 requires its own qualified
+profile and is not implemented by this eight-request runner. CSV evidence does
+not establish general mathematical reasoning gains.
