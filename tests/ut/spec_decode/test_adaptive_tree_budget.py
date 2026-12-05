@@ -588,6 +588,51 @@ class TestPublicTokenRendering(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "flat list"):
                 self.runner.render(SimpleNamespace(apply_chat_template=Mock(return_value=value)), {"text": "question"})
 
+    def ownership(self):
+        external = [f"request-with-hyphens-{i}" for i in range(8)]
+        internal = [f"{name}-random{i:02d}" for i, name in enumerate(external)]
+        processor = SimpleNamespace(
+            request_states={
+                key: SimpleNamespace(request_id=key, external_req_id=value, parent_req=None)
+                for key, value in zip(internal, external)
+            },
+            external_req_ids={value: [key] for key, value in zip(internal, external)},
+        )
+        return SimpleNamespace(llm_engine=SimpleNamespace(output_processor=processor)), internal, external
+
+    def test_native_request_mapping_preserves_arbitrary_external_ids_and_order(self):
+        llm, internal, external = self.ownership()
+        self.assertEqual(self.runner.external_request_ids(llm, internal), external)
+        self.assertEqual(self.runner.external_request_ids(llm, internal[::-1]), external[::-1])
+        # No parsing or removal of a guessed random suffix is permitted.
+        state = llm.llm_engine.output_processor
+        self.assertEqual(set(state.request_states), set(internal))
+        state.request_states = {
+            value: SimpleNamespace(request_id=value, external_req_id=value, parent_req=None) for value in external
+        }
+        state.external_req_ids = {value: [value] for value in external}
+        self.assertEqual(self.runner.external_request_ids(llm, external), external)
+
+    def test_stale_missing_aliased_and_parent_request_ownership_is_rejected(self):
+        for bad in ("extra", "missing", "alias", "parent", "wrong_internal", "duplicate_external"):
+            with self.subTest(bad=bad):
+                llm, internal, external = self.ownership()
+                processor = llm.llm_engine.output_processor
+                if bad == "extra":
+                    processor.request_states["stale-request"] = processor.request_states[internal[0]]
+                elif bad == "missing":
+                    processor.request_states.pop(internal[0])
+                elif bad == "alias":
+                    processor.external_req_ids[external[0]].append("other-internal")
+                elif bad == "parent":
+                    processor.request_states[internal[0]].parent_req = object()
+                elif bad == "wrong_internal":
+                    processor.request_states[internal[0]].request_id = "other-internal"
+                else:
+                    processor.request_states[internal[1]].external_req_id = external[0]
+                with self.assertRaises(ValueError):
+                    self.runner.external_request_ids(llm, internal)
+
 
 if __name__ == "__main__":
     unittest.main()

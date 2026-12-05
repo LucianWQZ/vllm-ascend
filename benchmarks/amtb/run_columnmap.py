@@ -244,6 +244,28 @@ def render(tokenizer, row):
     return token_ids
 
 
+def external_request_ids(llm, internal_ids):
+    """Read the native one-to-one mapping while the whole cohort is paused."""
+    processor = llm.llm_engine.output_processor
+    states = processor.request_states
+    require(set(states) == set(internal_ids), "Enqueued request states do not match this cohort")
+    external_ids = []
+    for internal_id in internal_ids:
+        state = states[internal_id]
+        external_id = state.external_req_id
+        require(
+            state.request_id == internal_id
+            and state.parent_req is None
+            and type(external_id) is str
+            and external_id
+            and processor.external_req_ids.get(external_id) == [internal_id],
+            "Native internal/external request ownership is not one-to-one",
+        )
+        external_ids.append(external_id)
+    require(len(external_ids) == len(set(external_ids)), "Duplicate external request ownership")
+    return external_ids
+
+
 def release(llm, prompts, params, capture=None):
     require(not llm.llm_engine.has_unfinished_requests(), "Cohorts cannot overlap")
     core, paused = llm.llm_engine.engine_core, False
@@ -251,10 +273,14 @@ def release(llm, prompts, params, capture=None):
         core.call_utility("pause_scheduler", "keep", False, False)
         paused = True
         enqueued_at = time.perf_counter()
-        ids = list(llm.enqueue(prompts, params, use_tqdm=False))
+        internal_ids = list(llm.enqueue(prompts, params, use_tqdm=False))
+        if capture is not None:
+            capture["internal_ids"] = internal_ids
+        require(len(internal_ids) == len(set(internal_ids)) == 8, "Incomplete finite8 enqueue")
+        ids = external_request_ids(llm, internal_ids)
         if capture is not None:
             capture["ids"] = ids
-        require(len(ids) == len(set(ids)) == 8, "Incomplete finite8 enqueue")
+            capture["request_id_mapping"] = dict(zip(internal_ids, ids))
         core.call_utility("resume_scheduler")
         paused = False
         outputs = llm.wait_for_completion(use_tqdm=False)
