@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from itertools import islice
 
 import torch
+import vllm.model_executor.models.deepseek_v2 as deepseek_v2_module
 from torch import nn
 from transformers import DeepseekV2Config, DeepseekV3Config
 from vllm.config import CacheConfig, VllmConfig
@@ -325,18 +326,38 @@ def _patched_deepseek_v2_model_init(self, *args, **kwargs):
 DeepseekV2Model.__init__ = _patched_deepseek_v2_model_init
 
 
-# Reuse upstream slot bookkeeping; Ascend owns capture and TP gathering.
-for _member in (
-    "AUX_HIDDEN_STATE_KEY",
-    "_aux_slot_base_cached",
-    "_aux_upstream_total_cached",
-    "_set_aux_hidden_state_layers",
-    "_cache_aux_pp_layout",
-    "pack_local_aux_hidden_states",
-    "collect_remote_aux_hidden_states",
+# Reuse the installed core's aux protocol, not its version string. The older
+# relay copies slots onto DeepSeek; the newer runner requires decoder identity
+# and merges upstream slots itself.
+if hasattr(EagleModelMixin, "_aux_upstream_total_cached"):
+    for _member in (
+        "AUX_HIDDEN_STATE_KEY",
+        "_aux_slot_base_cached",
+        "_aux_upstream_total_cached",
+        "_set_aux_hidden_state_layers",
+        "_cache_aux_pp_layout",
+        "pack_local_aux_hidden_states",
+        "collect_remote_aux_hidden_states",
+    ):
+        setattr(DeepseekV2Model, _member, getattr(EagleModelMixin, _member))
+    DeepseekV2Model.supports_aux_hidden_states_over_pp = True
+elif hasattr(EagleModelMixin, "_aux_first_local_layer") and callable(
+    getattr(EagleModelMixin, "aux_hidden_state_slot_keys", None)
 ):
-    setattr(DeepseekV2Model, _member, getattr(EagleModelMixin, _member))
-DeepseekV2Model.supports_aux_hidden_states_over_pp = True
+    if issubclass(DeepseekV2Model, EagleModelMixin):
+        DeepseekV2Model.supports_aux_hidden_states_over_pp = True
+    else:
+
+        class AscendEagleDeepseekV2Model(DeepseekV2Model, EagleModelMixin):
+            """Keep the patched decoder and expose native Eagle identity."""
+
+            supports_aux_hidden_states_over_pp = True
+
+        deepseek_v2_module.DeepseekV2Model = AscendEagleDeepseekV2Model
+        # The native causal-LM constructor caches its decoder factory.
+        DeepseekV2ForCausalLM.model_cls = AscendEagleDeepseekV2Model
+else:
+    raise RuntimeError("Unsupported vLLM Eagle auxiliary-state relay protocol")
 
 
 def _set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:

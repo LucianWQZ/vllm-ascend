@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import torch
-from vllm.model_executor.models.deepseek_v2 import DeepseekV2Model
+import vllm.model_executor.models.deepseek_v2 as deepseek_v2_module
+from vllm.model_executor.models.interfaces import EagleModelMixin, get_eagle_decoder
 from vllm.sequence import IntermediateTensors
 
 import vllm_ascend.patch.worker.patch_deepseek_v2 as patch_deepseek_v2
@@ -22,6 +25,72 @@ from vllm_ascend.worker.v2.pp_transport import (
     get_pp_transport_tensors,
     make_empty_intermediate_tensors,
 )
+
+DeepseekV2Model = deepseek_v2_module.DeepseekV2Model
+
+
+def _execute_aux_registration(mixin, model):
+    tree = ast.parse(Path(patch_deepseek_v2.__file__).read_text())
+    registration = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Call)
+        and isinstance(node.test.func, ast.Name)
+        and node.test.func.id == "hasattr"
+        and ast.unparse(node.test.args[0]) == "EagleModelMixin"
+    )
+    module = SimpleNamespace(DeepseekV2Model=model)
+    causal_lm = type("CausalLM", (), {"model_cls": model})
+    namespace = dict(
+        EagleModelMixin=mixin,
+        DeepseekV2Model=model,
+        DeepseekV2ForCausalLM=causal_lm,
+        deepseek_v2_module=module,
+    )
+    exec(compile(ast.Module(body=[registration], type_ignores=[]), patch_deepseek_v2.__file__, "exec"), namespace)
+    return module.DeepseekV2Model, causal_lm.model_cls
+
+
+def test_legacy_aux_registration_retains_member_identity():
+    members = (
+        "AUX_HIDDEN_STATE_KEY",
+        "_aux_slot_base_cached",
+        "_aux_upstream_total_cached",
+        "_set_aux_hidden_state_layers",
+        "_cache_aux_pp_layout",
+        "pack_local_aux_hidden_states",
+        "collect_remote_aux_hidden_states",
+    )
+    legacy = type("LegacyEagle", (), {name: object() for name in members})
+    model = type("LegacyDeepseek", (), {})
+    installed, factory = _execute_aux_registration(legacy, model)
+    assert installed is factory is model
+    assert model.supports_aux_hidden_states_over_pp is True
+    assert all(getattr(model, name) is getattr(legacy, name) for name in members)
+
+
+@pytest.mark.parametrize("already_native", [False, True])
+def test_native_aux_registration_exposes_real_decoder_identity(already_native):
+    if not hasattr(EagleModelMixin, "aux_hidden_state_slot_keys"):
+        pytest.skip("The installed core uses the legacy auxiliary protocol")
+    bases = (EagleModelMixin,) if already_native else (object,)
+    model = type("NativeDeepseek", bases, {})
+    installed, factory = _execute_aux_registration(EagleModelMixin, model)
+    assert factory is installed
+    assert issubclass(installed, model)
+    assert issubclass(installed, EagleModelMixin)
+    assert get_eagle_decoder(SimpleNamespace(model=installed())) is not None
+    if already_native:
+        assert installed is model
+
+
+def test_unknown_aux_protocol_rejects_without_partial_registration():
+    unknown = type("UnknownEagle", (), {"_aux_first_local_layer": 0, "aux_hidden_state_slot_keys": None})
+    model = type("UnknownDeepseek", (), {})
+    with pytest.raises(RuntimeError, match="Unsupported.*relay protocol"):
+        _execute_aux_registration(unknown, model)
+    assert not hasattr(model, "supports_aux_hidden_states_over_pp")
 
 
 def _config(**overrides) -> SimpleNamespace:
@@ -167,22 +236,33 @@ def test_aux_relay_matches_unpartitioned_forward(monkeypatch, native, boundaries
                 # PP cut belongs to the upstream stage, including boundary38.
                 expected_incoming = 0 if first else sum(idx <= start for idx in aux_layers)
                 assert model._aux_slot_base_cached == expected_incoming
-                assert model._aux_upstream_total_cached == (expected_incoming if last else 0)
-            output = patch_deepseek_v2._patched_forward(model, ids if first else None, ids, incoming)
-            if not last:
-                if native:
-                    # Use the actual upstream relay, without creating streams or process groups.
+                if hasattr(model, "aux_hidden_state_slot_keys"):
+                    assert model._aux_first_local_layer == (0 if first else start + 1)
+                    upstream_keys, local_keys = model.aux_hidden_state_slot_keys()
+                    handler = SimpleNamespace(
+                        upstream_aux_keys=upstream_keys,
+                        local_aux_keys=local_keys,
+                        num_aux_hidden_states=len(aux_layers),
+                    )
+                else:
+                    assert model._aux_upstream_total_cached == (expected_incoming if last else 0)
                     handler = SimpleNamespace(
                         aux_hidden_state_relay_keys=[
                             f"aux_hidden_states_{i}" for i in range(model._aux_slot_base_cached)
                         ]
                     )
+            output = patch_deepseek_v2._patched_forward(model, ids if first else None, ids, incoming)
+            if not last:
+                if native:
+                    # Use the actual upstream relay, without creating streams or process groups.
                     output = PPHandler.relay_aux_hidden_states(handler, incoming, output)
                 prefix = "aux_hidden_states_" if native else "pp_transport_aux_hidden_states_"
                 expected_count = sum(idx <= end for idx in aux_layers)
                 assert set(output.tensors) == {"hidden_states", "residual"} | {
                     f"{prefix}{idx}" for idx in range(expected_count)
                 }
+            elif native and hasattr(model, "aux_hidden_state_slot_keys"):
+                output = PPHandler.add_upstream_aux_hidden_states(handler, incoming, output)
             incoming = output
         return output
 
