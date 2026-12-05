@@ -16,8 +16,17 @@
 # This file is a part of the vllm-ascend project.
 #
 
+from importlib.util import find_spec
+
 from vllm.v1.worker.gpu.spec_decode.target_dependent_ar import speculator as vllm_speculator_module
 
 from vllm_ascend.worker.v2.spec_decode.target_dependent_ar.aclgraph import AutoRegressiveAclGraphManager
 
 vllm_speculator_module.SpeculatorCudaGraphManager = AutoRegressiveAclGraphManager
+
+# Newer vLLM moves the consumer into the autoregressive base module. Patch
+# that actual owner as well; assigning the old module alone is a no-op there.
+if find_spec("vllm.v1.worker.gpu.spec_decode.target_dependent_ar.cudagraph_utils") is None:
+    from vllm.v1.worker.gpu.spec_decode.autoregressive import speculator as autoregressive_speculator_module
+
+    autoregressive_speculator_module.SpeculatorCudaGraphManager = AutoRegressiveAclGraphManager

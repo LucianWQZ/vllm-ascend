@@ -386,6 +386,12 @@ class AscendModelState(DefaultModelState):
 
     def prepare_inputs(self, input_batch, req_states) -> dict[str, Any]:
         model_inputs = super().prepare_inputs(input_batch, req_states)
+        kv_positions = getattr(input_batch, "kv_cache_positions", None)
+        if kv_positions is not None and self.rope_state is not None:
+            # RopeState reconstructs linear decode offsets. Tree siblings
+            # need their shared logical depth in every mRoPE channel while
+            # preserving the prompt's per-channel offsets.
+            model_inputs["positions"].add_(input_batch.positions - kv_positions)
         model_inputs.update(self.prepare_engram_inputs(input_batch, req_states))
         return model_inputs
 

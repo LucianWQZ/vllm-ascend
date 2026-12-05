@@ -1,4 +1,5 @@
 from collections.abc import Callable, Mapping
+from inspect import signature
 from typing import Any
 
 import torch
@@ -28,6 +29,8 @@ from vllm_ascend.utils import use_updatable_graph
 from vllm_ascend.worker.v2.aclgraph_utils import collect_sorted_captured_token_sizes, model_capture_wrapper
 from vllm_ascend.worker.v2.utils import communicator_switch
 
+_REQUEST_KEYED_DRAFT_GRAPHS = "decode_query_lens" in signature(DFlashCudaGraphManager.__init__).parameters
+
 
 class DFlashAclGraphManager(DFlashCudaGraphManager):
     def __init__(
@@ -35,14 +38,28 @@ class DFlashAclGraphManager(DFlashCudaGraphManager):
         vllm_config: VllmConfig,
         device: torch.device,
         cudagraph_mode: CUDAGraphMode,
-        decode_query_len: int,
+        decode_query_len: int | None = None,
         speculator: Any = None,
+        *,
+        decode_query_lens: Mapping[int, int] | None = None,
     ):
+        query_shapes = decode_query_len
+        if _REQUEST_KEYED_DRAFT_GRAPHS:
+            if decode_query_lens is not None:
+                if decode_query_len is not None:
+                    raise ValueError("Pass only one draft query-shape argument")
+                query_shapes = decode_query_lens
+            elif isinstance(decode_query_len, int):
+                query_shapes = {decode_query_len: vllm_config.scheduler_config.max_num_seqs}
+            if not isinstance(query_shapes, Mapping) or not query_shapes:
+                raise ValueError("DFlash graphs require a nonempty query-length mapping")
+        elif decode_query_lens is not None:
+            raise TypeError("This vLLM revision requires the scalar draft query length")
         super().__init__(
             vllm_config,
             device,
             cudagraph_mode,
-            decode_query_len,
+            query_shapes,
         )
 
         # It is set by AscendDFlashSpeculator.init_cudagraph_manager after creation,

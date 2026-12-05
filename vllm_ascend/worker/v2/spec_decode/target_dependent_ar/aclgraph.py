@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Ascend project
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from importlib.util import find_spec
+from inspect import signature
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -17,9 +19,6 @@ from vllm.v1.worker.gpu.cudagraph_utils import (
 )
 from vllm.v1.worker.gpu.input_batch import InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
-from vllm.v1.worker.gpu.spec_decode.target_dependent_ar.cudagraph_utils import (
-    SpeculatorCudaGraphManager,
-)
 from vllm.v1.worker.utils import AttentionGroup
 
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX
@@ -38,6 +37,13 @@ from vllm_ascend.worker.v2.aclgraph_utils import (
     model_capture_wrapper,
 )
 from vllm_ascend.worker.v2.utils import communicator_switch
+
+if find_spec("vllm.v1.worker.gpu.spec_decode.target_dependent_ar.cudagraph_utils") is not None:
+    from vllm.v1.worker.gpu.spec_decode.target_dependent_ar.cudagraph_utils import SpeculatorCudaGraphManager
+else:
+    from vllm.v1.worker.gpu.spec_decode.autoregressive.cudagraph_utils import SpeculatorCudaGraphManager
+
+_REQUEST_KEYED_DRAFT_GRAPHS = "decode_query_lens" in signature(SpeculatorCudaGraphManager.__init__).parameters
 
 if TYPE_CHECKING:
     from vllm.v1.worker.gpu.pcp_manager import PCPManager
@@ -64,10 +70,30 @@ class AutoRegressiveAclGraphManager(SpeculatorCudaGraphManager):
         vllm_config: VllmConfig,
         device: torch.device,
         cudagraph_mode: CUDAGraphMode,
-        decode_query_len: int,
+        decode_query_len: int | Mapping[int, int] | None = None,
         lora_capture_cases: list[int] | None = None,
         varlen_decode: bool = False,
+        *,
+        decode_query_lens: Mapping[int, int] | None = None,
+        decode_request_sizes: Sequence[int] | None = None,
     ):
+        graph_kwargs = {}
+        query_shapes = decode_query_len
+        if _REQUEST_KEYED_DRAFT_GRAPHS:
+            if decode_query_lens is not None:
+                if decode_query_len is not None:
+                    raise ValueError("Pass only one draft query-shape argument")
+                query_shapes = decode_query_lens
+            elif isinstance(decode_query_len, int):
+                query_shapes = {decode_query_len: vllm_config.scheduler_config.max_num_seqs}
+            if not isinstance(query_shapes, Mapping) or not query_shapes:
+                raise ValueError("Draft graphs require a nonempty query-length mapping")
+            decode_query_len = max(query_shapes)
+            graph_kwargs["decode_request_sizes"] = decode_request_sizes
+        elif decode_query_lens is not None or decode_request_sizes is not None:
+            raise TypeError("This vLLM revision requires the scalar draft query length")
+        if not isinstance(decode_query_len, int):
+            raise ValueError("Draft query length must be an integer")
         # Upstream uses num_speculative_steps + 1 as the draft-prefill query
         # length and 1 for draft decode.
         if decode_query_len > 1:
@@ -76,9 +102,10 @@ class AutoRegressiveAclGraphManager(SpeculatorCudaGraphManager):
             vllm_config,
             device,
             cudagraph_mode,
-            decode_query_len,
+            query_shapes,
             lora_capture_cases=lora_capture_cases,
             varlen_decode=varlen_decode,
+            **graph_kwargs,
         )
 
         # Upstream constructs graph managers without a speculator reference.
