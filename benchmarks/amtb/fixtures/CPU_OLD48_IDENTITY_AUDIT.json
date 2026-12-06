@@ -1,0 +1,55 @@
+{
+  "schema": "public-columnmap-historical48-audit-extract-v1",
+  "qualification": "CPU_DATA_IDENTITY_ONLY_NOT_NEW_PR_MODEL_OR_PERFORMANCE",
+  "historical_audit_passed": true,
+  "historical_audit_start_utc": "2026-12-05T19:20:32.260677+00:00",
+  "historical_audit_end_utc": "2026-12-05T19:20:32.854335+00:00",
+  "mode": "reproduce-v36-held48",
+  "distinct_requests": 48,
+  "cohorts": 6,
+  "matches": {
+    "prompt_fulltext": 48,
+    "input_token_ids": 48,
+    "dual_input_oracle": 48,
+    "groups_different": 48
+  },
+  "same_per_request_seed": true,
+  "same_frozen_row_plan_required": true,
+  "group_aliases_different": true,
+  "seed_only_public_layout_prompt_matches": 37,
+  "historical_requests_sha256": "2fc5c27e0eb1cc8facd2805440c149ad8809fd1c314d1246caca2488fad83522",
+  "historical_generation_receipt_sha256": "2368257bad523a51a5f5020b6e62c28187a7547809950a4f8755e6710cfad499",
+  "historical_generation_all_requests_retained": true,
+  "audited_generator": {
+    "public_path": "benchmarks/amtb/generate_columnmap.py",
+    "sha256": "d0a6cde43155b21ee58cac01889ab74d4668af4cba8d11ebbe86d9bfe18c9be6",
+    "git_commit": null
+  },
+  "audited_layout": {
+    "public_path": "benchmarks/amtb/v36_held48_layout.json",
+    "sha256": "e5797b451199ed96015b9063ba1503986b449df37024f354e7f8c1a89e441fbb",
+    "git_commit": null
+  },
+  "git_commit_status": "NOT_RECORDED_IN_THE_FROZEN_AUDITS; hashes identify the historical audited draft, not every later public revision",
+  "prefix_sha256": "f51ddd6a10cb1ea840699cd8e245b06c956acb3cd1f1cd0b7f82ee7a6597f130",
+  "ordered_prompt_hashes_sha256": "602026bf95a64b15b9ab3405021154969dc010af0e25910bd731467173a5a51a",
+  "ordered_prompt_token_digest": "db32b7312018f6b2c8cbe1d146be29678024f5fa9eeeb828e799e881287587ec",
+  "tokenizer_json_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "chat_template_sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+  "tokenizers_version": "0.23.3",
+  "jinja2_version": "3.1.6",
+  "per_request_prompt_or_token_hashes": null,
+  "per_request_hash_status": "NOT_EMITTED_IN_THESE_COMPACT_AUDITS; not reconstructed by this extract",
+  "historical_payload_exported": false,
+  "fresh_HELD_claim": false,
+  "original_audit_model_calls": 0,
+  "original_audit_SDK_imports": 0,
+  "original_audit_NPU_calls": 0,
+  "model_output_or_performance_qualification": false,
+  "source_audit_sha256": {
+    "v1": "3204d038cd375ada6a6033a0429a78e6c42da45f9068c54c0bb4e668f1705269",
+    "v2": "84edb27d54d523f9b1cbc58a251e57e7b73c10232b6141d212f530e451fd112a"
+  },
+  "runtime_dependency": false,
+  "verification_rerun_for_this_extract": false
+}

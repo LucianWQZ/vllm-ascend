@@ -133,10 +133,23 @@ python benchmarks/amtb/generate_columnmap.py --self-test
 python benchmarks/amtb/generate_columnmap.py --generate --mode reproduce-v36-held48 --output ./columnmap_v36
 ```
 
-The explicit 48-request layout reconstructs every old prompt, tokenizer input,
-and dual reference conversion exactly in the CPU identity audit. New seed mode
-is a same-family retest, not a reconstruction of those 48 requests. No answers
-are fed to the model. Use the same runner with role `OFF`, `ON`, `STATIC15`, or
+The explicit 48-request layout reconstructs all 48 old prompt strings, input
+token-ID arrays and dual reference conversions in the recorded
+[CPU identity audit](../../../benchmarks/amtb/fixtures/CPU_OLD48_IDENTITY_AUDIT.json).
+Token identity is conditional on its tokenizer and chat-template hashes.
+Public group aliases intentionally differ from the historical ones; this is not
+identity of the complete request files, internal IDs or model outputs. The
+layout's `cpu_identity_receipt` is a historical label, not a runtime dependency.
+The audit records the historical generator/layout content hashes; their Git
+commits were not recorded and remain null. Later edits do not inherit a new
+CPU or model qualification from that receipt.
+
+The exact mode uses both the original per-request seeds and frozen row plan.
+Using the seeds with the default public layout matched only 37/48 old prompts
+in the audit. New seed mode is a same-family retest, not a reconstruction of
+those 48 requests. The exposed historical 48 inputs are regression data, not a
+new independent confirmation. No answers are fed to the model. Use the same
+runner with role `OFF`, `ON`, `STATIC15`, or
 `STATIC32`. Bounded public OFF-to-ON-to-OFF smoke passed using fresh engines;
 the four-arm calibration completed with native fixed15 selected as the
 static reference. The subsequent CSV48 confirmation passed for the declared

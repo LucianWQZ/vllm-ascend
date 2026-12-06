@@ -7,6 +7,7 @@ research source `0bec9274aff54eeb66f164568c3e2d4481cb92d9` (G). That source ran
 the finite8 observations below; it is not a published release reference.
 The public migration has made **zero new model calls**. Earlier CSV measurement
 source `a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` lacks this cap option.
+Separate local BS1 studies below are not device validation of this public port.
 
 ## Fixed official source and question-only DEV16
 
@@ -175,14 +176,74 @@ token trajectories, OFF/STATIC15 and OFF/ON on8/16. All questions and raw failur
 remain. Truncation and output divergence block matched TPS; shared math mistakes
 alone do not. No speed gain or single numerical cause is established.
 
+Eight admitted requests are not necessarily eight actual Target rows. For one
+measured service (both finite8 cohorts), the completed G diagnostics recorded
+the following. T2 had the same counters. Decode/all separates decode forwards
+from all Target forwards, including 16 prefill forwards; Query is the recorded
+logical and physical row total. The two TP workers agreed: count one replica,
+not their sum.
+
+| G role | Actual Target Rmax | Decode / all forwards | Logical = physical Query |
+|---|---:|---:|---:|
+| OFF48 | 4 | 258 / 274 | 35,646 |
+| STATIC15 | 8 | 297 / 313 | 15,057 |
+| STATIC32 | 7 | 303 / 319 | 27,862 |
+| ON15/32 | 8 | 280 / 296 | 20,150 |
+
+ON's proposal R/budget histogram is a decision observation, not an ordered join
+to later Target frames. Across both measured repetitions, per-request metrics
+recorded consumed N15×1016 and N32×650; eight distinct questions showed an
+adjacent consumed 15→32 transition per repetition. Repetition does not make 16
+independent transition samples, and fewer forwards do not prove equal work or
+qualified speed. Ordered Target/request commit mapping and per-R times were
+not emitted.
+
 Separate local BS1 source `1efbfba2c377b35291428c03531fb62ba3c566c5`
 used these same16 questions/cap1536, one warm and one measured pass. Actual R
 was always1. OFF48 and ON each had32/32 natural EOS returns and13/16 completed
 math answers; native32 had30/32 EOS and12/16, with train5305 truncated twice.
-ON consumed prefill15 then32 for every question. Complete outputs differed on
+Each question first consumed N15 and then N32. Complete outputs differed on
 7/16 questions versus OFF48 and8/16 versus native32, despite exact within-mode
 repeats and completed retirement checks. These are different trajectories,
 so no valid BS1 TPS gain is reported. R1 does not test a load-switch advantage.
 The BS1 profile is not implemented by this public finite8 runner and remains
 outside supported scope. Neither the failures nor this small subset establish
 a result for all GSM8K or isolate a single numerical/state cause.
+
+## Separate same-N15 BS1 diagnostic: equal outputs, retained truncation
+
+Local source `38efd7bb974f91fd2efc476e839380b742a32f91` used
+`finite1_fixed15_v1` for three already-seen train questions: 6145, 5305, 1710.
+Both arms consumed only N15 at actual R1; native STATIC15 had C15/16 state
+slots, while fixed-N15 ON kept C48/49. Each arm returned warm 3 plus two measured
+technical repetitions of 3: 9 returns per arm, 18 total, 3 distinct selected
+questions and one seen population. No new independent population was drawn.
+
+The independent report found exact cross-arm equality of full prompt/output
+token IDs, text and finish/EOS signatures in all three services, together with
+all per-request accepted/drafted metrics. This is full-output evidence, not
+merely similar mathematical answers. Source/H15/N15/R1, ownership/slot-boundary
+and both-TP drain checks also passed.
+
+| Train index | Tokens per return | Finish / terminal EOS | First-measured math |
+|---|---:|---|---|
+| 6145 | 361 | stop / present | incorrect, parsed |
+| 5305 | 1536 | length / absent | incorrect, truncated |
+| 1710 | 202 | stop / present | correct |
+
+Question 5305 hit the cap in warm/T1/T2 in both arms: six retained length returns.
+Both producers exited 1 on natural-completion checks. The report explicitly
+keeps `all_natural_completion_and_output_equivalence_passed=false` and
+`valid_comparative_TPS_gain=null`. Each arm's accuracy was 1/3 over the three
+distinct questions, with zero parse failures. Shared mathematical errors are allowed in this research;
+they do not waive EOS/cap requirements. No qualified TPS or gain is reported.
+
+The preceding BS1 N32/ON divergence on 8/16 questions and this three-question
+same-N15 result change source, selected question set and budget policy. They
+are different interventions: the latter neither reverses the earlier failure
+nor isolates BF16, concurrency, controller or physical capacity as its cause.
+It does not demonstrate broad GSM8K/BS1 support or a load-switch advantage.
+The compact independent report's SHA256 is
+`06880e316cda6259541b589fb48198682faa38d80bd1f71ee7495c0e0b45dba2`;
+native request-finish timestamps and ordered Target-to-request commit mapping
+were not emitted. This public documentation update adds zero model calls.
