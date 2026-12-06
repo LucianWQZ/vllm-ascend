@@ -1232,10 +1232,13 @@ class AscendAttentionBackendImpl(AttentionImpl):
         return key, value, block_size, block_table, actual_seq_lengths_kv
 
     def _draft_swa_live_pages(self, query, key, value, block_table, block_size, attn_metadata, kv_lens):
-        """Gather current Draft SWA pages without materializing a strided pool."""
+        """Gather eager noncausal SWA pages without materializing a strided pool.
+
+        V2 eager context defaults the draft-role flag to False. Equivalence
+        follows from the paged K/V gather and table remap, independent of role.
+        """
         if (
-            _EXTRA_CTX.is_draft_model is not True
-            or _EXTRA_CTX.capturing is not False
+            _EXTRA_CTX.capturing is not False
             or self.vllm_config.model_config.enforce_eager is not True
             or getattr(self.vllm_config.speculative_config, "enforce_eager", False) is not True
             or self.vllm_config.quant_config is not None
