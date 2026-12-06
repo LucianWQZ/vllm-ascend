@@ -230,6 +230,11 @@ the existing generator once and the existing runner nine times in that order:
 python benchmarks/amtb/run_csv_confirmation.py --model ./target --draft ./draft --output ./csv48_reproduction --run
 ```
 
+The wrapper also accepts `--seed` and `--layout-seed`. Their defaults are
+`202612060100` and `202612060200`, preserving the published CSV48 recipe.
+Different seeds create a same-family retest. Freeze both seeds before evaluating
+a new population; changing them does not reconstruct the historical V36 inputs.
+
 Omit `--run` to print the complete plan without creating files or starting child
 processes. `--self-test` checks the real child parsers and mocked sequencing
 without a model. An actual run requires a fresh output directory and two idle,
