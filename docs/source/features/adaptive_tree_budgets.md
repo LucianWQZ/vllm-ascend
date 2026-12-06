@@ -137,8 +137,9 @@ and dual reference conversion exactly in the CPU identity audit. New seed mode
 is a same-family retest, not a reconstruction of those 48 requests. No answers
 are fed to the model. Use the same runner with role `OFF`, `ON`, `STATIC15`, or
 `STATIC32`. Bounded public OFF-to-ON-to-OFF smoke passed using fresh engines;
-the four-arm calibration is in progress, and independent confirmation remains
-pending. No unfinished confirmation gain is claimed. Current
+the four-arm calibration has completed with native fixed15 selected as the
+static reference. Independent confirmation remains pending. No unfinished
+confirmation gain is claimed. Current
 runner status is printed on default invocation; it must not be mistaken for a
 successful model measurement. Model and draft paths are explicit user arguments.
 
@@ -184,8 +185,8 @@ run only the static role selected and frozen by prior calibration, not both:
 ```bash
 python benchmarks/amtb/generate_columnmap.py --generate --cohorts 6 --seed 202612060100 --layout-seed 202612060200 --cohorts-per-service 2 --output ./columnmap_confirmation
 python benchmarks/amtb/run_columnmap.py --role OFF --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --output ./s00_off --run
-python benchmarks/amtb/run_columnmap.py --role STATIC15 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static15 --run
 python benchmarks/amtb/run_columnmap.py --role ON --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_on --run
+python benchmarks/amtb/run_columnmap.py --role STATIC15 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static15 --run
 python benchmarks/amtb/run_columnmap.py --role STATIC32 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static32 --run
 ```
 
@@ -196,9 +197,9 @@ predeclared `STATIC15` or `STATIC32` role, not a new runner option:
 
 | Service | Role order | Reference for subsequent roles |
 |---|---|---|
-| S00 | OFF, STATIC, ON | completed S00 OFF result |
-| S01 | STATIC, ON, OFF | completed S01 STATIC result |
-| S02 | ON, OFF, STATIC | completed S02 ON result |
+| S00 | OFF, ON, STATIC | completed S00 OFF result |
+| S01 | ON, STATIC, OFF | completed S01 ON result |
+| S02 | STATIC, OFF, ON | completed S02 STATIC result |
 
 Omit `--reference` for each service's first role; point the remaining commands
 at that service's first completed result. Never reference another population.
