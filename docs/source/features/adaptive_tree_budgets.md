@@ -18,9 +18,10 @@ Other checkpoints are not qualified. There is no automatic semantic classifier
 or answer-dependent routing. Checkpoints are supplied by the caller, not shipped
 with this repository.
 
-All eight requests enter together. Complete prefills run in isolation, then
-the batch drains naturally without replacement arrivals. Prefill proposals use
-15 nodes. At each actual proposal, decode request count R>=5 selects 15;
+The client enqueues all eight requests together; actual native Target R can be
+smaller. Complete prefills run in isolation, then the batch drains naturally
+without replacement arrivals. ON prefill proposals use
+15 nodes. At each actual ON proposal, decode request count R>=5 selects 15;
 R<=4 selects 32. The decision is frozen through construction and publication.
 This R is host metadata for the current proposal, not a prediction of the next
 Target batch. Root adds one verification/state row; capacity 48 stores 49 states.
@@ -137,9 +138,9 @@ and dual reference conversion exactly in the CPU identity audit. New seed mode
 is a same-family retest, not a reconstruction of those 48 requests. No answers
 are fed to the model. Use the same runner with role `OFF`, `ON`, `STATIC15`, or
 `STATIC32`. Bounded public OFF-to-ON-to-OFF smoke passed using fresh engines;
-the four-arm calibration has completed with native fixed15 selected as the
-static reference. Independent confirmation remains pending. No unfinished
-confirmation gain is claimed. Current
+the four-arm calibration completed with native fixed15 selected as the
+static reference. The subsequent CSV48 confirmation passed for the declared
+finite8 scope; its complete costs and limitations are reported below. Current
 runner status is printed on default invocation; it must not be mistaken for a
 successful model measurement. Model and draft paths are explicit user arguments.
 
@@ -177,29 +178,28 @@ root files and `metadata.json` are identical with and without this option for
 the same generator revision. Its existing generator self-hash still identifies
 the actual revision. Without the option, output behavior is unchanged.
 
-The planned confirmation recipe is public; generating it alone does not
-establish freshness or device qualification. Do not redraw a frozen population.
-The commands show both available static baselines. For a three-arm confirmation,
-run only the static role selected and frozen by prior calibration, not both:
+The completed confirmation recipe is public. Replaying its now-published seeds
+is regression/reproduction data, not another fresh confirmation. Generating it
+alone does not establish device qualification. Do not redraw a frozen population.
+The selected static reference is `STATIC15`; `STATIC32` remains available for
+separate calibration, not an extra role in this three-arm recipe:
 
 ```bash
 python benchmarks/amtb/generate_columnmap.py --generate --cohorts 6 --seed 202612060100 --layout-seed 202612060200 --cohorts-per-service 2 --output ./columnmap_confirmation
 python benchmarks/amtb/run_columnmap.py --role OFF --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --output ./s00_off --run
 python benchmarks/amtb/run_columnmap.py --role ON --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_on --run
 python benchmarks/amtb/run_columnmap.py --role STATIC15 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static15 --run
-python benchmarks/amtb/run_columnmap.py --role STATIC32 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static32 --run
 ```
 
 Select two idle authorized chips as in the smoke example. Every command starts
 a fresh engine. Repeat the selected three commands for `S01` and `S02`, with
-fresh output names and these balanced role orders. Here `STATIC` means the
-predeclared `STATIC15` or `STATIC32` role, not a new runner option:
+fresh output names and these balanced role orders:
 
 | Service | Role order | Reference for subsequent roles |
 |---|---|---|
-| S00 | OFF, ON, STATIC | completed S00 OFF result |
-| S01 | ON, STATIC, OFF | completed S01 ON result |
-| S02 | STATIC, OFF, ON | completed S02 STATIC result |
+| S00 | OFF, ON, STATIC15 | completed S00 OFF result |
+| S01 | ON, STATIC15, OFF | completed S01 ON result |
+| S02 | STATIC15, OFF, ON | completed S02 STATIC15 result |
 
 Omit `--reference` for each service's first role; point the remaining commands
 at that service's first completed result. Never reference another population.
@@ -209,6 +209,23 @@ not six independent measured repetitions or new tasks from warmup. Three groups
 give limited interval evidence. The same slicing option works in historical
 reproduction mode, where the effective cohort count is six; those inputs remain
 public historical regression data, never a new independent population.
+
+For the same fixed six-cohort recipe in one command, the small wrapper invokes
+the existing generator once and the existing runner nine times in that order:
+
+```bash
+python benchmarks/amtb/run_csv_confirmation.py --model ./target --draft ./draft --output ./csv48_reproduction --run
+```
+
+Omit `--run` to print the complete plan without creating files or starting child
+processes. `--self-test` checks the real child parsers and mocked sequencing
+without a model. An actual run requires a fresh output directory and two idle,
+authorized chips selected through the same environment as above. The wrapper
+uses one deterministic population for all roles, gives every job a fresh engine,
+and stops at the first failed child without retry or resampling. It does not
+perform independent result review, infer confidence intervals, or declare a
+published population fresh again. A partial run is retained for diagnosis;
+the wrapper never overwrites or resumes it automatically.
 
 The primary current-run metric is the complete hot finite-service wall after
 warmup: request preparation, enqueue/resume, all generation, each cohort's
@@ -224,6 +241,68 @@ Both TP workers expose a named status/drain RPC. The runner checks the actual
 capacity, loaded source, budget publications, Target R/Query counters, native
 retirement, and both worker-local device synchronizations. Logical budget,
 physical capacity, and actual admitted request count are separate observations.
+
+## Current-source CSV48 confirmation
+
+Feature commit `a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` completed the
+declared CSV confirmation with prerequisite
+`6358b29475307edc3a25d85f5a05a9cc43aadf73`, pinned core
+`c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15`, and its documented companion
+patch. The common profile, prefill isolation, and Top64 path were the same in
+all arms. OFF and ON both used physical C48/49 root-inclusive states; native
+STATIC15 used C15/16 states. This is a system comparison, not an isolated
+attribution of improvement to dynamic switching.
+
+All 48 newly drawn requests were retained: six finite8 cohorts, split into
+three independently loaded 16-request service groups on the same TP2 pair.
+Each role warmed on its two cohorts and measured two technical repetitions.
+All nine fresh-engine jobs and **432 returns** passed complete input/output ID,
+text, CSV task, terminal EOS, finish, native retirement, and both-TP drain checks
+before costs were compared. There were 144 warm and 288 measured returns;
+repetitions are not additional distinct tasks or independent service samples.
+
+| Role | Pooled measured hot wall/s | Visible token/s | Actual Target Rmax |
+|---|---:|---:|---:|
+| OFF, C48 | 201.785435 | 160.160 | 4 |
+| Native STATIC15, C15 | 138.049428 | 234.105 | 8 |
+| ON, C48, proposal budgets 15/32 | 151.708898 | 213.026 | 8 |
+
+Every role produced 32,318 measured visible tokens. ON/OFF pooled TPS improved
+**33.0083%**, while ON was **9.0037% slower than native STATIC15**; both
+directions held separately in all three service groups. Native STATIC15 is the
+best measured static reference. These data do not establish additional benefit
+from dynamic switching over that reference or generalize to arbitrary arrivals.
+The independent unit is the complete loaded service, so n=3, not six technical
+repetitions or 48 task-level timing samples. Descriptive paired log-ratio
+intervals use df=2 under strong assumptions and have a different estimand from
+pooled TPS; this small experiment is not a broad stability claim.
+
+The public [nine-row results CSV](../../../benchmarks/amtb/results/csv_finite8_a877.csv)
+retains every service-role observation at its original numeric precision:
+T1/T2 and complete hot walls, warm/cold/deployment/audit clocks, visible tokens,
+worst batch delivery bound, actual Target R, logical/physical Query rows,
+prefill/decode forward counts, proposal R/budget histograms, and draft/accept
+totals. Rows are service-role accounting units, not request observations.
+Target counters include measured prefills; the two TP ranks agree and are
+counted once. No per-R duration is inferred from a histogram.
+
+For OFF/STATIC15/ON respectively, the three-job cold sums were
+463.030906/461.154935/463.558024 s and deployment preparation sums were
+43.764144/43.787029/44.443095 s. The worst observed measured batch delivery
+bounds were 19.066711/11.915967/13.002031 s. These bounds are not native
+per-request finish latency or p99. Cold, deployment, audit, and validation
+clocks are separate from the complete hot primary; nested clocks must not be
+added to manufacture an entry wall. Numeric native preemptions and ordered
+Target frame traces were not emitted; retirement is not a substitute for a
+numeric preemption observation. Recovery here means native retirement and
+both-TP drain before engine shutdown, not a live ON-to-OFF state conversion.
+
+The source supplement identifying these nine rows has SHA-256
+`696bad1c906708413bb62e1c53347184c4054e22d34694b0f574dc63ee1f1459`;
+the independent complete report has SHA-256
+`e10ceabb968dd839febbaa69ff3de18589e0749407017f4a08cdfb31550430ae`.
+The small public table contains no internal paths, model outputs, or raw logs.
+This documentation/recipe follow-up does not rerun the measured implementation.
 
 ## Historical evidence, not measurements of this port
 
@@ -241,8 +320,8 @@ throughput result.
 
 Dynamic versus native 15 was -0.46%; its interval crossed zero. Dynamic switching
 has not demonstrated stable additional benefit over the best measured static
-configuration. These figures select a candidate; they do not qualify this
-newly integrated commit. Current-port results will be reported separately.
+configuration. These historical figures selected a candidate; they do not
+qualify the current port. The current-source confirmation above is separate.
 
 Input reconstruction and model correctness are separate checks. The frozen
 model report records exact task success for all 48 historical requests on
@@ -287,6 +366,14 @@ preserve all returned outputs in `raw_results.json` before task or cross-role
 validation. Cold initialization failure or a forced process kill cannot
 promise a complete raw export. A failed run is not a qualified speed result.
 
-Natural finite8 model migration is pending. BS1 requires its own qualified
-profile and is not implemented by this eight-request runner. CSV evidence does
-not establish general mathematical reasoning gains.
+The first native OFF device attempt completed production and retirement/drain,
+but 2/16 questions hit cap 512 in each of WARM/T1/T2: six `length` finishes
+failed the strict EOS qualification gate. Subsequent arms made zero calls.
+All 16 questions remain in a separate research branch for a uniform cap-1536
+rerun, without changing prompts, seeds, or policy; the public default stays
+512. This rerun is not yet qualified, and no GSM accuracy or performance result
+is claimed. Shared mathematical errors remain permissible in the separate task
+score when implementation equality passes; truncation is a distinct lifecycle
+failure. GSM research does not block the qualified bounded CSV scope. BS1
+requires its own qualified profile and is not implemented by this eight-request
+runner. CSV evidence does not establish general mathematical reasoning gains.
