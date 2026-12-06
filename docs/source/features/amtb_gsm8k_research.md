@@ -6,9 +6,10 @@ This revision ports only benchmark cap admission and its CPU tests from local
 research source `0bec9274aff54eeb66f164568c3e2d4481cb92d9` (G). That source ran
 the finite8 observations below; it is not a published release reference.
 Current public source `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` has
-completed its separate CSV96 confirmation; its natural question-only GSM8K
-four-arm validation is still pending. No qualified GSM8K speed comparison is
-reported. Earlier CSV measurement source
+completed its separate CSV96 confirmation and the current-source natural
+question-only GSM8K DEV16 comparison below. The GSM8K comparison failed strict
+cross-arm output/completion qualification; no qualified speed gain is reported.
+Earlier CSV measurement source
 `a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` lacks this cap option. The G
 and separate local BS1 studies below do not validate the current public source.
 
@@ -188,6 +189,45 @@ The scalar API is `gsm8k_adapter.score(prediction, official_answer)`: signed
 exact `Decimal`, unique `####`, last boxed scalar, otherwise a recorded last-number
 heuristic. Shared mathematical errors remain, with accuracy/parse/length separate
 from full IDs/token/text/finish and lifecycle equality. No answer steers the model.
+
+## Current public-source DEV16: completed, not qualified
+
+The exact measured plugin was `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f`,
+using the same public common execution base as CSV96. Four fresh engines ran
+OFF48, native32, ON and native15 on the frozen question-only population above.
+Each completed warm16 plus two measured16 services: 192 return instances over
+16 already-seen questions. Technical repeats add no independent population.
+
+| Current-source role | Stop / all returns | Completed math /16 | Actual Target Rmax | Outcome |
+|---|---:|---:|---:|---|
+| Native fixed48 | 48 /48 | 13 | 4 | own completion gate passed |
+| Native fixed32 | 45 /48 | 12 | 7 | train5305 truncated |
+| ON15/32 | 45 /48 | 12 | 8 | train5305 truncated |
+| Native fixed15 | 45 /48 | 12 | 8 | train5305 truncated |
+
+All modes repeated their full outputs and per-request metrics exactly across
+warm/T1/T2. Native48 versus native32 differed on six complete outputs;
+native48 versus ON differed on eight. Controller presence is not required for
+a divergence, but budget, layout/capacity and scheduling shapes remain mixed:
+this does not identify BF16, prove a physical state snapshot or clear every
+possible state issue. First4 diagnostics retain two controls, a deterministic
+wording change on train318, and train5305's repeated discussion of whether a
+multiplier means two or three times. No failed question was removed.
+
+ON actually consumed N15 on 1,016 measured request steps and N32 on 650.
+All six ON native retirements passed the original peak/owner/stock checks,
+and both-TP drains completed. These state observations do not override the
+output/completion failure. Mathematics is assessed separately: three stopped
+errors were shared, and the capped problem adds another task failure.
+
+The [four-row observation CSV](../../../benchmarks/amtb/results/gsm8k_question_only_ee8de81.csv)
+retains complete measured hot wall and visible-token counts. Work differs across
+arms, so the comparison gain is blank and all comparative-performance flags are
+false. Those walls are diagnostic observations, not a matched performance
+result or evidence of a GSM8K speedup. This subset is not the full official
+benchmark and does not qualify the CSV profile for general mathematical tasks.
+Same-current-base BS1 lifecycle adaptation and a uniform brief-answer template
+remain separate research work; neither inherits CSV96 qualification.
 
 ## Observed G finite8 failures; no qualified speed comparison
 
