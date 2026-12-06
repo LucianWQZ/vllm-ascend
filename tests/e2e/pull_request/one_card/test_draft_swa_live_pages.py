@@ -66,7 +66,7 @@ def test_draft_swa_compact_matches_original_bits(native_ops, monkeypatch, rows, 
     impl.num_heads, impl.num_kv_heads, impl.head_size = heads, kv_heads, dim
     # The production proxy requires a live model forward context. This isolated
     # helper fixture supplies those two inputs without instantiating a model.
-    monkeypatch.setattr(attention, "_EXTRA_CTX", SimpleNamespace(is_draft_model=True, capturing=False))
+    monkeypatch.setattr(attention, "_EXTRA_CTX", SimpleNamespace(is_draft_model=False, capturing=False))
     dense_key, dense_value, dense_table = impl._draft_swa_live_pages(
         query, key, value, table, block_size, metadata, kv_lens
     )

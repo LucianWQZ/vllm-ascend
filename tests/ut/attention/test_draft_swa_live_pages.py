@@ -28,7 +28,7 @@ class TestDraftSwaLivePages(unittest.TestCase):
         from unittest.mock import patch
 
         torch = self.torch
-        self.extra = SimpleNamespace(capturing=False, is_draft_model=True)
+        self.extra = SimpleNamespace(capturing=False, is_draft_model=False)
         self.gathers, self.fia_calls = [], []
 
         def launch(cache, indices, out, *args, **kwargs):
@@ -148,8 +148,8 @@ class TestDraftSwaLivePages(unittest.TestCase):
 
     def test_actual_forward_preserves_every_other_fia_argument(self):
         torch = self.torch
-        for draft in (False, True):
-            self.extra.is_draft_model = draft
+        for quant in (object(), None):
+            self.impl.vllm_config.quant_config = quant
             output = torch.empty_like(self.query)
             result = self.impl.forward_fused_infer_attention(self.query, self.key, self.value, self.metadata, output)
             self.assertIs(result, output)
@@ -165,11 +165,29 @@ class TestDraftSwaLivePages(unittest.TestCase):
         self.assertIs(old["key"], self.key)
         self.assertIsNot(new["key"], self.key)
 
+    def test_role_flag_does_not_change_the_read_only_page_mapping(self):
+        torch = self.torch
+        expected = None
+        before = self.pool.clone()
+        for draft in (False, True, None):
+            with self.subTest(is_draft_model=draft):
+                self.extra.is_draft_model = draft
+                result = self.compact()
+                self.assertIsNot(result[0], self.key)
+                self.assertIsNot(result[1], self.value)
+                self.assertIsNot(result[2], self.table)
+                if expected is not None:
+                    for old, new in zip(expected, result):
+                        self.assertTrue(torch.equal(old, new))
+                expected = result
+                self.assertTrue(torch.equal(before, self.pool))
+        self.assertEqual(len(self.gathers), 6)
+
     def test_unsupported_context_and_unknown_geometry_keep_original_objects(self):
         torch = self.torch
         changes = (
-            lambda: setattr(self.extra, "is_draft_model", False),
             lambda: setattr(self.extra, "capturing", True),
+            lambda: setattr(self.extra, "capturing", None),
             lambda: setattr(self.impl.vllm_config.model_config, "enforce_eager", False),
             lambda: setattr(self.impl.vllm_config.speculative_config, "enforce_eager", False),
             lambda: setattr(self.impl.vllm_config, "quant_config", object()),
