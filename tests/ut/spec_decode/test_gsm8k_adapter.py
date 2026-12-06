@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """CPU-only population/cap admission; inference packages are never imported."""
 
+import builtins
 import contextlib
 import copy
 import importlib.util
@@ -152,11 +153,22 @@ class TestGSM8KCaps(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
 
     def test_real_main_rejects_population_mismatch_before_sdk(self):
+        sdk = ("torch", "torch_npu", "vllm", "vllm_ascend")
+        before = {name: sys.modules[name] for name in sdk if name in sys.modules}
+        original_import = builtins.__import__
+
+        def no_sdk_import(name, *args, **kwargs):
+            self.assertNotIn(name.partition(".")[0], sdk)
+            return original_import(name, *args, **kwargs)
+
         requests, batches, _, _ = self.population(1536)
         requests[0]["sampling"]["max_tokens"] = 512
         with tempfile.TemporaryDirectory() as directory:
             reqs, groups = self.files(directory, requests, batches)
-            with self.assertRaisesRegex(ValueError, "uniform cap"):
+            with (
+                patch.object(builtins, "__import__", side_effect=no_sdk_import),
+                self.assertRaisesRegex(ValueError, "uniform cap"),
+            ):
                 runner.main(
                     [
                         "--run",
@@ -179,7 +191,7 @@ class TestGSM8KCaps(unittest.TestCase):
                     ]
                 )
             self.assertFalse((Path(directory) / "not-created").exists())
-        self.assertFalse(any(name in sys.modules for name in ("torch", "torch_npu", "vllm", "vllm_ascend")))
+        self.assertEqual({name: sys.modules[name] for name in sdk if name in sys.modules}, before)
 
     def test_csv_sampling_contract_is_unchanged(self):
         oracle = load("_csv_cap_cpu", "generate_columnmap.py")
