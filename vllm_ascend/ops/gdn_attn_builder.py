@@ -646,6 +646,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         init_state_indices: torch.Tensor | None,
         scratch_base: int,
         shared_gdn_tree: "SharedGDNTreeMetadata | None" = None,
+        packed_row_widths_cpu: torch.Tensor | None = None,
     ) -> "TreeVerifyPlan | None":
         """Build the indexed plan for trees above the direct-path threshold.
 
@@ -669,6 +670,20 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         )
 
         if state_indices.shape[1] <= GDN_TREE_DIRECT_VERIFY_MAX_SLOTS:
+            return None
+        if (
+            packed_row_widths_cpu is not None
+            and packed_row_widths_cpu.device.type == "cpu"
+            and packed_row_widths_cpu.dtype in (torch.int32, torch.int64)
+            and packed_row_widths_cpu.shape == (state_indices.shape[0],)
+            and state_indices.shape == init_state_indices.shape
+            and state_indices.shape[0] > 0
+            and scratch_base == state_indices.shape[0] * GDN_TREE_DIRECT_VERIFY_MAX_SLOTS
+            and (packed_row_widths_cpu.numpy() == GDN_TREE_DIRECT_VERIFY_MAX_SLOTS).all()
+        ):
+            # These tables already contain the current tokens back to back.
+            # Keep the full physical table for the previous accepted cursor;
+            # the existing direct consumer reads only its packed token prefix.
             return None
         plan = (
             shared_gdn_tree.bind_plan(state_indices, init_state_indices)
@@ -770,6 +785,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         prev_path_node_ids: torch.Tensor | None = None,
         prev_num_sampled: torch.Tensor | None = None,
         row_widths: torch.Tensor | None = None,
+        tree_depths: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[None, None]:
         """Conv tap table of every draft-tree node and the committed history.
 
@@ -807,6 +823,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
             # tokens each request actually verifies.
             rows * (self.spec_conv_width - 1),
             row_widths=row_widths,
+            tree_depths=(None if tree_depths is None else torch.index_select(tree_depths, 0, spec_sequence_indices)),
         )
         prefix_src = compute_tree_prefix_source(
             torch.index_select(prev_path_node_ids, 0, spec_sequence_indices),
@@ -924,6 +941,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         conv_window_rows: torch.Tensor | None = None,
         conv_prefix_src: torch.Tensor | None = None,
         shared_gdn_tree: "SharedGDNTreeMetadata | None" = None,
+        packed_row_widths_cpu: torch.Tensor | None = None,
     ) -> GDNAttentionMetadata:
         attn_metadata.spec_decode_metadata = None
         if attn_metadata.spec_sequence_masks is None:
@@ -958,6 +976,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                 None if init_state_indices is None else init_state_indices[:spec_num_rows],
                 attn_metadata.num_actual_tokens,
                 shared_gdn_tree,
+                packed_row_widths_cpu,
             )
 
         use_upstream_recurrent = False
@@ -1177,6 +1196,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         prev_path_node_ids: torch.Tensor | None = None,
         prev_num_sampled: torch.Tensor | None = None,
         shared_gdn_tree: "SharedGDNTreeMetadata | None" = None,
+        tree_depths: torch.Tensor | None = None,
     ) -> GDNAttentionMetadata:
         runtime_batch = num_actual_reqs is not None
         # Normalize FIA's full-width dummy queries before slicing requests:
@@ -1308,6 +1328,8 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         spec_init_state_indices: torch.Tensor | None = None
         spec_conv_window_rows: torch.Tensor | None = None
         spec_conv_prefix_src: torch.Tensor | None = None
+        packed_spec_row_widths_cpu: torch.Tensor | None = None
+        conv_tree_depths: torch.Tensor | None = None
         if spec_sequence_masks is None:
             spec_token_indx = None
             non_spec_token_indx = None
@@ -1457,6 +1479,27 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                         tree_num_nodes,
                         spec_sequence_indices,
                     )
+                    if (
+                        runtime_batch
+                        and not self.use_full_cuda_graph
+                        and getattr(getattr(self.vllm_config, "model_config", None), "enforce_eager", False) is True
+                        and not getattr(self.speculative_config, "enable_adaptive_verification", False)
+                        and getattr(m, "for_cudagraph_capture", None) is False
+                        and getattr(m, "seq_lens_host_exact", False) is True
+                        and getattr(m, "pcp_context", None) is None
+                        and getattr(self.vllm_config.parallel_config, "pipeline_parallel_size", None) == 1
+                        and getattr(self.vllm_config.parallel_config, "decode_context_parallel_size", None) == 1
+                        and getattr(self.vllm_config.parallel_config, "prefill_context_parallel_size", None) == 1
+                        and isinstance(tree_depths, torch.Tensor)
+                        and tree_depths.dtype in (torch.int32, torch.int64)
+                        and tree_depths.shape == tree_parents.shape
+                        and tree_depths.device == tree_parents.device
+                        and num_prefills == num_decodes == 0
+                        and num_spec_decodes == num_actual_reqs == graph_request_count == m.num_reqs
+                    ):
+                        # Current TreeLayout depths use the same batch-row
+                        # mapping as parents; select both with the same indices.
+                        conv_tree_depths = tree_depths
                     spec_conv_window_rows, spec_conv_prefix_src = self._build_tree_conv_rows(
                         num_accepted_tokens,
                         tree_parents,
@@ -1465,6 +1508,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                         prev_path_node_ids,
                         prev_num_sampled,
                         row_widths=spec_row_widths,
+                        tree_depths=conv_tree_depths,
                     )
                     if spec_init_state_indices is not None and self.spec_conv_window_rows is not None:
                         # Same packing for the state pages: the recurrent op consumes
@@ -1477,6 +1521,24 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                             spec_row_widths,
                             spec_state_indices_tensor.shape[1],
                         )
+                        if (
+                            runtime_batch
+                            and not self.use_full_cuda_graph
+                            and getattr(getattr(self.vllm_config, "model_config", None), "enforce_eager", False) is True
+                            and not getattr(self.speculative_config, "enable_adaptive_verification", False)
+                            and getattr(m, "for_cudagraph_capture", None) is False
+                            and getattr(m, "seq_lens_host_exact", False) is True
+                            and getattr(m, "pcp_context", None) is None
+                            and getattr(self.vllm_config.parallel_config, "pipeline_parallel_size", None) == 1
+                            and getattr(self.vllm_config.parallel_config, "decode_context_parallel_size", None) == 1
+                            and getattr(self.vllm_config.parallel_config, "prefill_context_parallel_size", None) == 1
+                            and num_prefills == num_decodes == 0
+                            and num_spec_decodes == num_actual_reqs == graph_request_count == m.num_reqs
+                            and query_start_loc_cpu.device.type == "cpu"
+                            and query_start_loc_cpu.shape == (num_actual_reqs + 1,)
+                            and query_start_loc_cpu.numpy()[0] == 0
+                        ):
+                            packed_spec_row_widths_cpu = spec_row_widths
         # A FULL graph retains captured speculative conv/recurrent tasks. Clear
         # their stable inputs on every no-spec replay so an idle or prefill
         # batch cannot mutate state belonging to the preceding request.
@@ -1594,6 +1656,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
             conv_window_rows=spec_conv_window_rows,
             conv_prefix_src=spec_conv_prefix_src,
             shared_gdn_tree=shared_gdn_tree,
+            packed_row_widths_cpu=packed_spec_row_widths_cpu,
         )
         self._attach_non_spec_decode_metadata(attn_metadata, non_spec_conv1d_cache_indices)
         return self._finalize_metadata(attn_metadata)
@@ -2024,6 +2087,7 @@ class AscendGDNHostMetadataBuilder(AscendGDNAttentionMetadataBuilder):
         prev_path_node_ids: torch.Tensor | None = None,
         prev_num_sampled: torch.Tensor | None = None,
         shared_gdn_tree: "SharedGDNTreeMetadata | None" = None,
+        tree_depths: torch.Tensor | None = None,
     ) -> GDNAttentionMetadata:
         self._ensure_conv_index_buffers()
         self._ensure_conv_output_buffer()
@@ -2064,6 +2128,7 @@ class AscendGDNHostMetadataBuilder(AscendGDNAttentionMetadataBuilder):
             prev_path_node_ids=prev_path_node_ids,
             prev_num_sampled=prev_num_sampled,
             shared_gdn_tree=shared_gdn_tree,
+            tree_depths=tree_depths,
         )
         metadata.pcp_context = getattr(common_attn_metadata, "pcp_context", None)
         if complete and metadata.spec_decode_metadata is not None:
