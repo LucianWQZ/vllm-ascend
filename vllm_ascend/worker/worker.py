@@ -454,6 +454,12 @@ class NPUWorker(WorkerBase):
         self.model_runner.reset_lora_state()
         self._weight_update_active = False
 
+    def tree_speculation_status(self, synchronize: bool = False) -> dict:
+        """Inspect native tree retirement and optionally drain this TP device."""
+        from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import tree_speculation_status
+
+        return tree_speculation_status(self, synchronize=synchronize)
+
     def shutdown(self) -> None:
         state = getattr(getattr(self, "model_runner", None), "eplb_state", None)
         if isinstance(state, AscendEplbState):

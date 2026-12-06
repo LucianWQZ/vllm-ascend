@@ -1,0 +1,4 @@
+# Exact historical false positives: SHA-256 digests of prompt IDs and tokenizer JSON.
+# These public reproducibility hashes are not authentication credentials.
+d8155cb3af137c93d31bb99e84c246d0c65f6460:benchmarks/amtb/fixtures/CPU_OLD48_IDENTITY_AUDIT.json:generic-api-key:36
+d8155cb3af137c93d31bb99e84c246d0c65f6460:benchmarks/amtb/fixtures/CPU_OLD48_IDENTITY_AUDIT.json:generic-api-key:37

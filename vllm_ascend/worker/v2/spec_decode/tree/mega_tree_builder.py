@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import AdaptiveTreeBudget
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 
 if TYPE_CHECKING:
@@ -15,7 +16,15 @@ if TYPE_CHECKING:
 class DFlash2MegaTreeBuilder:
     """Project the DFlash2 hidden states and construct a tree on device."""
 
-    def __init__(self, model: "DFlash2Qwen3ForCausalLM") -> None:
+    def __init__(
+        self,
+        model: "DFlash2Qwen3ForCausalLM",
+        *,
+        common_top64: bool = False,
+        adaptive_budget: AdaptiveTreeBudget | None = None,
+    ) -> None:
+        self.common_top64 = common_top64
+        self.adaptive_budget = adaptive_budget
         selector = model.model.candidate_selector
         self.predecessor_codebook = selector.predecessor_codebook
         self.successor_codebook = selector.successor_codebook
@@ -42,6 +51,33 @@ class DFlash2MegaTreeBuilder:
 
         # Ascend's unquantized GEMM expects a matrix during graph capture.
         projected = self.hidden_projection(draft_hidden.flatten(0, 1)).view(*draft_hidden.shape[:-1], -1)
+        if self.common_top64:
+            from vllm_ascend.ops.triton.spec_decode.tree.adaptive_tree import build_tree_from_sorted_child_scores
+            from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import _compute_dflash2_transition_bias
+
+            corrections = _compute_dflash2_transition_bias(
+                candidate_ids,
+                projected.contiguous(),
+                root_token_ids,
+                self.predecessor_codebook,
+                self.successor_codebook,
+            )
+            scores = corrections.float() + unary_logits.float().unsqueeze(2)
+            values, slots = torch.topk(torch.log_softmax(scores, dim=-1), 64, dim=-1, sorted=True)
+            controller = self.adaptive_budget
+            if controller is not None and controller.active is None:
+                raise RuntimeError("AMTB tree build without a frozen proposal")
+            budget = out.tokens.shape[1] if controller is None else controller.active.budget
+            tree = build_tree_from_sorted_child_scores(
+                candidate_ids.contiguous(),
+                values,
+                slots,
+                out,
+                selection_budget=budget,
+            )
+            if controller is not None:
+                controller.mark_built(candidate_ids.shape[0], out.tokens.shape[1])
+            return tree
         return build_dflash2_tree(
             candidate_ids.contiguous(),
             unary_logits.contiguous(),

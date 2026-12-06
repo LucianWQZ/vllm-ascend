@@ -1,0 +1,5 @@
+role,measured_source_commit,distinct_seen_questions,warm_returns,measured_returns,uniform_output_cap,actual_target_r_max,all_stop_returns,all_length_returns,first_measured_math_correct,math_denominator,raw_measured_hot_wall_s,raw_measured_visible_tokens,cross_arm_performance_qualified,qualified_comparative_TPS_gain
+OFF,ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f,16,16,32,1536,4,48,0,13,16,85.10669432976283,13242,False,
+STATIC32,ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f,16,16,32,1536,7,45,3,12,16,99.46922680991702,13950,False,
+ON,ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f,16,16,32,1536,8,45,3,12,16,93.50708252028562,13684,False,
+STATIC15,ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f,16,16,32,1536,8,45,3,12,16,95.6076228399761,13682,False,

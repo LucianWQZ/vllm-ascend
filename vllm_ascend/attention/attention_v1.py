@@ -42,6 +42,7 @@ from vllm.v1.attention.ops.pcp import _gather_prefill_cache_inputs  # type: igno
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.kv_cache_interface import AttentionSpec, CrossAttentionSpec
 
+from vllm_ascend.ascend_config import get_tree_spec_config
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX
 from vllm_ascend.attention.attention_mask import AttentionMaskBuilder
 from vllm_ascend.attention.context_parallel.common_cp import (
@@ -77,6 +78,7 @@ SWA_INT_MAX = 2147483647
 _FIA_WORKSPACE_KEY = "npu_fused_infer_attention_score.workspace"
 _FIA_V2_WORKSPACE_KEY = "npu_fused_infer_attention_score_v2.workspace"
 _PA_WORKSPACE_KEY = "npu_paged_attention.workspace"
+_AMTB_UNIFORM_TREE_QUERY_WIDTHS = (16, 33)
 
 
 @register_backend(AttentionBackendEnum.CUSTOM, "ASCEND")
@@ -915,6 +917,73 @@ class AscendAttentionBackendImpl(AttentionImpl):
             return None
         return bsnd
 
+    def _tree_fia_current_bsnd_shape(
+        self, query: torch.Tensor, metadata: AscendMetadata, num_tokens: int, num_decodes: int
+    ) -> tuple[int, int] | None:
+        """Batch only the finite8 profile's complete eager current-width rows."""
+        tree_config = get_tree_spec_config()
+        if (
+            type(self) is not AscendAttentionBackendImpl
+            or tree_config is None
+            or tree_config.amtb != "ON"
+            or tree_config.amtb_profile != "finite8_15_32_v1"
+            or tree_config.budget != 48
+            or _EXTRA_CTX.capturing is not False
+            or _EXTRA_CTX.is_draft_model is not False
+            or not self.vllm_config.model_config.enforce_eager
+            or not self.vllm_config.speculative_config.enforce_eager
+        ):
+            return None
+        if (
+            type(num_tokens) is not int
+            or type(num_decodes) is not int
+            or not 1 <= num_decodes <= 8
+            or query.ndim != 3
+            or query.shape[0] != num_tokens
+            or not query.is_contiguous()
+            or getattr(metadata, "num_prefills", None) != 0
+            or getattr(metadata, "num_decodes", None) != num_decodes
+            or getattr(metadata, "num_actual_tokens", None) != num_tokens
+        ):
+            return None
+        boundaries = getattr(metadata, "actual_seq_lengths_q", None)
+        if type(boundaries) not in (list, tuple) or len(boundaries) != num_decodes:
+            return None
+        if any(type(value) is not int for value in boundaries):
+            return None
+        width = boundaries[0]
+        if width not in _AMTB_UNIFORM_TREE_QUERY_WIDTHS or boundaries[-1] != num_tokens:
+            return None
+        if any(value != (index + 1) * width for index, value in enumerate(boundaries)):
+            return None
+        current = getattr(metadata, "attn_mask", None)
+        if (
+            current is None
+            or current.ndim != 4
+            or current.shape[0] < num_decodes
+            or current.shape[1] != 1
+            or current.shape[2] < width
+        ):
+            return None
+        # The batched helper uses the resident mask; the ragged path uses
+        # metadata.attn_mask. Require the same view without a device readback.
+        resident = AttentionMaskBuilder(current.device)._tree_attn_mask
+        if (
+            resident is None
+            or resident.ndim != 4
+            or resident.shape[0] < num_decodes
+            or resident.shape[1] != 1
+            or resident.shape[2] < width
+            or resident.shape[3] < 1
+            or current.shape[3] != resident.shape[3]
+            or current.data_ptr() != resident.data_ptr()
+            or current.stride() != resident.stride()
+            or current.dtype != resident.dtype
+            or current.device != resident.device
+        ):
+            return None
+        return num_decodes, width
+
     def _tree_decode_fia_eligible(self, attn_metadata: AscendMetadata) -> bool:
         if not tree_spec_enabled():
             return False
@@ -1476,6 +1545,8 @@ class AscendAttentionBackendImpl(AttentionImpl):
             return result
 
         shape = self._tree_fia_bsnd_shape(num_tokens, num_decodes)
+        if shape is None:
+            shape = self._tree_fia_current_bsnd_shape(query, attn_metadata, num_tokens, num_decodes)
         if shape is not None:
             num_decodes, q_len = shape
             mask = self._bsnd_tree_attn_mask(attn_mask, num_decodes, q_len)

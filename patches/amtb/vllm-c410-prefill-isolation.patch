@@ -1,0 +1,22 @@
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -759,7 +759,7 @@
+             )
+
+         # First, schedule the RUNNING requests.
+-        req_index = 0
++        req_index = len(self.running) if getattr(self, '_tree_single_prefill', False) else 0
+         while req_index < len(self.running) and token_budget > 0:
+             request = self.running[req_index]
+             if input_budget <= draft_slots:
+@@ -1051,6 +1051,10 @@
+             # Cleared once self.async_kv_waiting's head can't start a load.
+             take_async_kv = True
+             while True:
++                if getattr(self, '_tree_decode_only', False) or (
++                    getattr(self, '_tree_single_prefill', False) and scheduled_new_reqs
++                ):
++                    break
+                 # Paused streaming sessions (WAITING_FOR_STREAMING_REQ) are not
+                 # in `running` but still hold a model-runner request slot.
+                 num_running = len(self.running) + self.num_waiting_for_streaming_input

@@ -406,6 +406,8 @@ class TreeSpecConfig:
 
     budget: int = Field(ge=1, le=128, strict=True)
     candidate_size: Literal[64] = 64
+    amtb: Literal["OFF", "ON"] = "OFF"
+    amtb_profile: Literal["finite8_15_32_v1"] | None = None
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         if not vllm_config.use_v2_model_runner:
@@ -432,6 +434,33 @@ class TreeSpecConfig:
             raise ValueError("MegaTree does not support pipeline or prefill context parallelism")
         if parallel.decode_context_parallel_size != 1 or spec.draft_decode_context_parallel_size not in (None, 1):
             raise ValueError("MegaTree does not support decode context parallelism")
+
+        if self.amtb == "ON" and self.amtb_profile is None:
+            raise ValueError("AMTB ON requires an explicit supported finite8 profile")
+        if self.amtb_profile is not None:
+            scheduler = vllm_config.scheduler_config
+            cache = vllm_config.cache_config
+            if self.budget not in (15, 24, 32, 48) or (self.amtb == "ON" and self.budget != 48):
+                raise ValueError("The finite8 profile requires native C15/C24/C32/C48, or ON with C48")
+            if (
+                parallel.tensor_parallel_size != 2
+                or parallel.data_parallel_size != 1
+                or not target.enforce_eager
+                or not spec.enforce_eager
+                or scheduler.async_scheduling
+                or scheduler.enable_chunked_prefill
+                or scheduler.max_num_seqs != 8
+                or target.max_model_len != 2048
+                or cache.enable_prefix_caching
+            ):
+                raise ValueError(
+                    "The finite8 profile requires TP2, eager, synchronous isolated prefills, "
+                    "max_num_seqs=8, max_model_len=2048, and no prefix caching"
+                )
+            if vllm_config.kv_transfer_config is not None or vllm_config.ec_transfer_config is not None:
+                raise ValueError("The finite8 profile does not support cache connectors")
+            if vllm_config.lora_config is not None:
+                raise ValueError("The finite8 profile does not support LoRA")
 
 
 _TREE_SPEC_CONFIG_ADAPTER = TypeAdapter(TreeSpecConfig)

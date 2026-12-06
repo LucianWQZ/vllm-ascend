@@ -12,6 +12,7 @@ from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.worker.v2.spec_decode.dflash.speculator import (
     AscendDFlashSpeculator,
 )
+from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import AdaptiveTreeBudget
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
@@ -32,6 +33,9 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
 
         tree_cfg = get_ascend_config().tree_spec_config
         assert tree_cfg is not None
+        self.tree_config = tree_cfg
+        self.adaptive_budget = AdaptiveTreeBudget(tree_cfg.amtb_profile) if tree_cfg.amtb == "ON" else None
+        self.tree_draft_tokens_handler = None
         self.budget = tree_cfg.budget
         self.candidate_size = tree_cfg.candidate_size
         self.tree_shape = TreeShape(self.num_speculative_steps, self.budget)
@@ -116,7 +120,11 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
 
     def load_model(self, target_model: nn.Module) -> None:
         super().load_model(target_model)
-        self.tree_builder = DFlash2MegaTreeBuilder(self.model)
+        self.tree_builder = DFlash2MegaTreeBuilder(
+            self.model,
+            common_top64=self.tree_config.amtb_profile is not None,
+            adaptive_budget=self.adaptive_budget,
+        )
 
     def set_attn(
         self,
@@ -155,56 +163,87 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         is_profile: bool = False,
         num_speculative_tokens: int | None = None,
     ) -> torch.Tensor:
-        if num_speculative_tokens not in (None, 0, self.num_speculative_steps):
-            raise ValueError(
-                "Tree speculation requires a fixed draft depth; dynamic speculative token counts are not supported."
+        # Profiling still runs the native dummy draft/build path in eager mode.
+        # It has no live request decision; keep its conservative physical shape.
+        # Restore the real controller even if a dummy kernel raises.
+        saved_builder_controller = self.tree_builder.adaptive_budget
+        if dummy_run:
+            self.tree_builder.adaptive_budget = None
+        controller = self.adaptive_budget if not dummy_run else None
+        if controller is not None:
+            handler = self.tree_draft_tokens_handler
+            if handler is None:
+                raise RuntimeError("AMTB publication handler is not bound")
+            controller.begin(
+                input_batch,
+                handler.req_states.req_id_to_index,
+                set(handler._pending_counts),
+                set(handler._draft_tokens_by_req),
             )
-        self._draft_graph_used = False
-        acceptance = None if dummy_run else input_batch.tree_acceptance
-        if acceptance is not None:
-            tensors = [last_hidden_states]
-            if aux_hidden_states:
-                tensors.extend(aux_hidden_states)
-            self.tree_commit.compact_queries(
-                tensors,
-                input_batch.query_start_loc,
-                acceptance.path_node_ids,
-                acceptance.active,
-                input_batch.positions,
-                input_batch=input_batch,
+        try:
+            if num_speculative_tokens not in (None, 0, self.num_speculative_steps):
+                raise ValueError(
+                    "Tree speculation requires a fixed draft depth; dynamic speculative token counts are not supported."
+                )
+            self._draft_graph_used = False
+            acceptance = None if dummy_run else input_batch.tree_acceptance
+            if acceptance is not None:
+                tensors = [last_hidden_states]
+                if aux_hidden_states:
+                    tensors.extend(aux_hidden_states)
+                self.tree_commit.compact_queries(
+                    tensors,
+                    input_batch.query_start_loc,
+                    acceptance.path_node_ids,
+                    acceptance.active,
+                    input_batch.positions,
+                    input_batch=input_batch,
+                )
+            self._tree_finalized = False
+            tokens = super().propose(
+                input_batch,
+                attn_metadata,
+                slot_mappings,
+                last_hidden_states,
+                aux_hidden_states,
+                num_sampled,
+                num_rejected,
+                last_sampled,
+                next_prefill_tokens,
+                temperature,
+                seeds,
+                dp_sync_state,
+                dummy_run,
+                skip_attn_for_dummy_run,
+                mm_inputs,
+                is_profile=is_profile,
+                num_speculative_tokens=num_speculative_tokens,
             )
-        self._tree_finalized = False
-        tokens = super().propose(
-            input_batch,
-            attn_metadata,
-            slot_mappings,
-            last_hidden_states,
-            aux_hidden_states,
-            num_sampled,
-            num_rejected,
-            last_sampled,
-            next_prefill_tokens,
-            temperature,
-            seeds,
-            dp_sync_state,
-            dummy_run,
-            skip_attn_for_dummy_run,
-            mm_inputs,
-            is_profile=is_profile,
-            num_speculative_tokens=num_speculative_tokens,
-        )
-        if num_speculative_tokens == 0:
-            # Upstream skips proposals when the remaining output budget needs
-            # no drafts. Its context-only pass still updates the drafter KV.
+            if num_speculative_tokens == 0:
+                # Upstream skips proposals when the remaining output budget needs
+                # no drafts. Its context-only pass still updates the drafter KV.
+                if controller is not None:
+                    controller.complete()
+                return tokens
+            # FULL replay only runs draft forward; tree construction has its own graph.
+            if not dummy_run:
+                self.tree_graph_stats.record_lookup("draft", self._draft_graph_used)
+                if self._draft_graph_used:
+                    self.tree_graph_stats.record_replay("draft")
+                self._build_or_replay_tree(input_batch.num_reqs)
+                if controller is not None:
+                    controller.complete()
+                return self.tree.tokens
+            if controller is not None:
+                controller.complete()
             return tokens
-        # FULL replay only runs draft forward; tree construction has its own graph.
-        if not dummy_run:
-            self.tree_graph_stats.record_lookup("draft", self._draft_graph_used)
-            if self._draft_graph_used:
-                self.tree_graph_stats.record_replay("draft")
-            self._build_or_replay_tree(input_batch.num_reqs)
-            return self.tree.tokens
-        return tokens
+        except Exception:
+            if controller is not None:
+                controller.abort()
+            raise
+        finally:
+            if dummy_run:
+                self.tree_builder.adaptive_budget = saved_builder_controller
 
     def _prepare_graph_replay(
         self,

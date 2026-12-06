@@ -129,6 +129,7 @@ from vllm_ascend.worker.v2.pcp_manager import AscendPCPManager
 from vllm_ascend.worker.v2.pp_transport import resolve_spec_pp_support
 from vllm_ascend.worker.v2.spec_decode import init_speculator
 from vllm_ascend.worker.v2.spec_decode.tree.draft_tokens import TreeDraftTokensHandler
+from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import TreeRuntimeCounters
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 from vllm_ascend.worker.v2.spec_decode.tree.speculator import AscendDFlash2TreeSpeculator
 from vllm_ascend.worker.v2.states import AscendRequestState
@@ -258,7 +259,13 @@ class NPUModelRunner(GPUModelRunner):
             # the K-wide draft-generation contract, while its scheduler adapter
             # consumes the handler's S-wide placeholder publication.
             with torch_cuda_wrapper():
-                self.draft_tokens_handler = TreeDraftTokensHandler(self.device, self.req_states)
+                self.draft_tokens_handler = TreeDraftTokensHandler(self.device, self.req_states, self.speculator)
+        self.tree_runtime_counters = (
+            TreeRuntimeCounters()
+            if isinstance(self.speculator, AscendDFlash2TreeSpeculator)
+            and self.speculator.tree_config.amtb_profile is not None
+            else None
+        )
         # AscendInputBuffers has extra `seq_lens_cpu` attribute.
         # so reinitialize input_buffers here.
         self.input_buffers: AscendInputBuffers = AscendInputBuffers(
@@ -1233,6 +1240,8 @@ class NPUModelRunner(GPUModelRunner):
         """Override GPUModelRunner.sample for lmhead TP: every rank must feed
         compute_logits the same row count — pad up to ``_lmhead_tp_max_num_logits()``
         and trim back; prompt_logprobs stays unsupported (same as V1)."""
+        if self.tree_runtime_counters is not None:
+            self.tree_runtime_counters.observe(input_batch)
         if self.tree_shape is not None and input_batch.num_draft_tokens == 0:
             input_batch.tree_acceptance = None
             if self.rejection_sampler is not None:
