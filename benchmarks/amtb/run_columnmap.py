@@ -16,6 +16,7 @@ from pathlib import Path
 
 RPC = "tree_speculation_status"
 STATE_KEYS = ("worker_resident_slots", "pending_count_copies", "pending_draft_tokens")
+GSM8K_MAX_TOKEN_CAPS = (512, 1024, 1536)
 
 
 def require(value, message):
@@ -38,7 +39,7 @@ def oracle_module(filename="generate_columnmap.py"):
     return module
 
 
-def load_population(request_path, batch_path, oracle, workload="columnmap"):
+def load_population(request_path, batch_path, oracle, workload="columnmap", max_tokens=512):
     rows, batches = read(request_path), read(batch_path)
     require(type(rows) is list and rows and type(batches) is list and batches, "Nonempty input lists required")
     require(len({r["group"] for r in rows}) == len(rows), "Unique public groups required")
@@ -50,6 +51,12 @@ def load_population(request_path, batch_path, oracle, workload="columnmap"):
     )
     require(ordered == [r["group"] for r in rows], "Batch order must cover every request exactly once")
     if workload == "gsm8k-natural":
+        require(
+            type(max_tokens) is int and max_tokens in GSM8K_MAX_TOKEN_CAPS,
+            "GSM8K cap must be512/1024/1536",
+        )
+        cap = oracle_module("gsm8k_adapter.py").uniform_sampling_cap(rows)
+        require(cap == max_tokens, "Explicit GSM8K cap must match the whole population")
         require(len({r["source_split"] for r in rows}) == 1, "Do not mix official GSM8K splits")
         require(len({(r["source_split"], r["source_index"]) for r in rows}) == len(rows), "Duplicate official GSM8K ID")
         for row in rows:
@@ -72,7 +79,6 @@ def load_population(request_path, batch_path, oracle, workload="columnmap"):
                 ),
                 "References must remain outside model request records",
             )
-            require(row["sampling"] == {"temperature": 0, "max_tokens": 512}, "Natural GSM8K greedy cap must be512")
         return rows, batches, bygroup
     for b in batches:
         require(
@@ -585,8 +591,12 @@ def execute(args, entry_start):
     require(not out.exists(), "Fresh output directory required")
     require(not args.oracles or args.workload == "gsm8k-natural", "--oracles is only for offline GSM8K scoring")
     require(args.workload != "gsm8k-natural" or args.oracles, "--oracles path required for offline GSM8K scoring")
+    require(
+        args.workload == "gsm8k-natural" or args.max_tokens == 512,
+        "--max-tokens is GSM8K-only; CSV keeps its declared per-row caps",
+    )
     oracle = oracle_module() if args.workload == "columnmap" else None
-    rows, batches, bygroup = load_population(args.requests, args.batches, oracle, args.workload)
+    rows, batches, bygroup = load_population(args.requests, args.batches, oracle, args.workload, args.max_tokens)
     input_identity = {str(Path(p).name): digest(p) for p in (args.requests, args.batches)}
     require(1 <= args.warmup_cohorts <= len(batches) and args.repeats >= 1, "Complete warmup/repeat count required")
     # Integration review must confirm these real TreeSpecConfig keys first.
@@ -632,6 +642,7 @@ def execute(args, entry_start):
         raw = {
             "schema": "public-finite8-unqualified-raw-results-v1",
             "workload": args.workload,
+            **({"sampling": rows[0]["sampling"]} if args.workload == "gsm8k-natural" else {}),
             "role": args.role,
             "quality_qualified": False,
             "inputs": input_identity,
@@ -706,6 +717,7 @@ def execute(args, entry_start):
             "passed": True,
             "role": args.role,
             "workload": args.workload,
+            **({"sampling": rows[0]["sampling"]} if args.workload == "gsm8k-natural" else {}),
             "workload_scope": "CSV_COLUMN_MAPPING"
             if args.workload == "columnmap"
             else "GSM8K_NATURAL_QUESTION_RESEARCH_NOT_GENERAL_DEVICE_SUPPORT",
@@ -768,6 +780,13 @@ def main(argv=None):
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--role", choices=("OFF", "ON", "STATIC15", "STATIC32"), default="OFF")
     parser.add_argument("--workload", choices=("columnmap", "gsm8k-natural"), default="columnmap")
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        choices=GSM8K_MAX_TOKEN_CAPS,
+        default=512,
+        help="GSM8K-only uniform population cap; CSV retains its per-row caps",
+    )
     for name in ("model", "draft", "requests", "batches", "output"):
         parser.add_argument("--" + name)
     parser.add_argument("--reference", help="Optional already-qualified matched-role results.json")

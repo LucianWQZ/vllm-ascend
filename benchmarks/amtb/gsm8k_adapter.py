@@ -18,6 +18,7 @@ import regex as re
 
 COMMIT = "3101c7d5072418e28b9008a6636bde82a006892c"
 TRAIN_SHA = "17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465"
+MAX_TOKEN_CAPS = (512, 1024, 1536)
 NUMBER = r"[-+]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
 
 
@@ -103,7 +104,28 @@ def load_exclusions(path):
     return excluded, hashlib.sha256(raw).hexdigest()
 
 
-def select_train16(rows, seed, excluded_indices=()):
+def uniform_sampling_cap(requests):
+    """One explicit greedy cap for the complete, unfiltered population."""
+    require(type(requests) is list and requests, "Nonempty GSM8K population required")
+    caps = set()
+    for request in requests:
+        sampling = request["sampling"]
+        require(
+            type(sampling) is dict
+            and set(sampling) == {"temperature", "max_tokens"}
+            and type(sampling["temperature"]) in (int, float)
+            and sampling["temperature"] == 0
+            and type(sampling["max_tokens"]) is int
+            and sampling["max_tokens"] in MAX_TOKEN_CAPS,
+            "GSM8K requires temperature0 and cap512/1024/1536",
+        )
+        caps.add(sampling["max_tokens"])
+    require(len(caps) == 1, "Whole GSM8K population must use one uniform cap")
+    return caps.pop()
+
+
+def select_train16(rows, seed, excluded_indices=(), max_tokens=512):
+    require(type(max_tokens) is int and max_tokens in MAX_TOKEN_CAPS, "GSM8K cap must be512/1024/1536")
     require(type(seed) is int and seed >= 0, "Explicit nonnegative seed required")
     excluded = set(excluded_indices)
     require(all(type(i) is int and 0 <= i < len(rows) for i in excluded), "Unknown excluded source ID")
@@ -124,7 +146,7 @@ def select_train16(rows, seed, excluded_indices=()):
                 "source_split": "train",
                 "question_sha256": sha(question),
                 "text": question,
-                "sampling": {"temperature": 0, "max_tokens": 512},
+                "sampling": {"temperature": 0, "max_tokens": max_tokens},
             }
         )
         oracles.append(
@@ -144,6 +166,7 @@ def select_train16(rows, seed, excluded_indices=()):
 
 def tokenizer_admission(requests, tokenizer_json, chat_template):
     """Optional CPU codec check; imports no inference framework or device SDK."""
+    cap = uniform_sampling_cap(requests)
     import jinja2
     import tokenizers
     from jinja2.sandbox import ImmutableSandboxedEnvironment
@@ -171,10 +194,10 @@ def tokenizer_admission(requests, tokenizer_json, chat_template):
                 "rendered_sha256": sha(rendered),
                 "input_token_ids": ids,
                 "input_token_count": len(ids),
-                "cap": 512,
+                "cap": cap,
                 "native_state_slots": 49,
                 "context": 2048,
-                "admitted": len(ids) + 512 + 49 <= 2048,
+                "admitted": len(ids) + cap + 49 <= 2048,
             }
         )
     return {
@@ -204,7 +227,7 @@ def prepare(args):
     require(len(rows) == 7473, "Complete official train source required")
     excluded, exclusion_sha = load_exclusions(args.exclude_official_ids)
     eligible = [i for i in range(len(rows)) if i not in set(excluded)]
-    requests, batches, oracles, indices = select_train16(rows, args.seed, excluded)
+    requests, batches, oracles, indices = select_train16(rows, args.seed, excluded, args.max_tokens)
     payloads = {"requests.json": requests, "batches.json": batches, "oracles.json": oracles}
     require(bool(args.tokenizer_json) == bool(args.chat_template), "Pass both CPU codec files or neither")
     admission = None
@@ -224,6 +247,7 @@ def prepare(args):
         "official_commit": COMMIT,
         "source_train_sha256": TRAIN_SHA,
         "seed": args.seed,
+        "sampling": {"temperature": 0, "max_tokens": args.max_tokens},
         "selection": (
             "random.Random(seed).sample(ascending official train IDs minus frozen exclusions,16), returned order"
         ),
@@ -311,6 +335,7 @@ def main(argv=None):
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--train", type=Path)
     parser.add_argument("--seed", type=int, default=20261205)
+    parser.add_argument("--max-tokens", type=int, choices=MAX_TOKEN_CAPS, default=512)
     parser.add_argument("--exclude-official-ids", type=Path)
     parser.add_argument("--tokenizer-json", type=Path)
     parser.add_argument("--chat-template", type=Path)

@@ -369,11 +369,17 @@ promise a complete raw export. A failed run is not a qualified speed result.
 The first native OFF device attempt completed production and retirement/drain,
 but 2/16 questions hit cap 512 in each of WARM/T1/T2: six `length` finishes
 failed the strict EOS qualification gate. Subsequent arms made zero calls.
-All 16 questions remain in a separate research branch for a uniform cap-1536
-rerun, without changing prompts, seeds, or policy; the public default stays
-512. This rerun is not yet qualified, and no GSM accuracy or performance result
-is claimed. Shared mathematical errors remain permissible in the separate task
-score when implementation equality passes; truncation is a distinct lifecycle
-failure. GSM research does not block the qualified bounded CSV scope. BS1
-requires its own qualified profile and is not implemented by this eight-request
-runner. CSV evidence does not establish general mathematical reasoning gains.
+All 16 questions were retained in local research source
+`0bec9274aff54eeb66f164568c3e2d4481cb92d9` for uniform cap1536, without changing
+prompts, seeds, or policy. OFF completed naturally; STATIC15/STATIC32/ON each
+truncated the same question and also differed from OFF in full-token outputs.
+That matrix has no qualified speed comparison. This benchmark-only migration
+admits explicit uniform caps512/1024/1536; the public default remains512 and CSV
+caps are unchanged. [The GSM8K research recipe](amtb_gsm8k_research.md) gives the
+fixed official source, minimal exclusion record, actual commands and retained
+negative outcomes; it does not claim a new public device run.
+Shared mathematical errors remain permissible in the separate task score when
+implementation equality passes; truncation is a distinct lifecycle failure.
+GSM research does not block the qualified bounded CSV scope. BS1 requires its
+own qualified profile and is not implemented by this eight-request runner.
+CSV evidence does not establish general mathematical reasoning gains.

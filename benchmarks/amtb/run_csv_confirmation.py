@@ -235,7 +235,10 @@ class SelfCheck(unittest.TestCase):
                 if isinstance(node, ast.FunctionDef)
                 and node.name in ("main", "validate_service_size", "require")
                 or isinstance(node, ast.Assign)
-                and any(isinstance(target, ast.Name) and target.id == "RPC" for target in node.targets)
+                and any(
+                    isinstance(target, ast.Name) and target.id in ("RPC", "GSM8K_MAX_TOKEN_CAPS")
+                    for target in node.targets
+                )
             ]
             module = types.ModuleType(name)
             module.__dict__.update(argparse=argparse, json=json, Path=Path, time=time, write_population=None)
