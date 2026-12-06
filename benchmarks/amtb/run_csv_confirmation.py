@@ -276,9 +276,7 @@ class SelfCheck(unittest.TestCase):
             ):
                 self.assertEqual(modules[0].main(generation[2:]), 0)
             self.assertEqual(writer.call_count, 1)
-            self.assertEqual(
-                (writer.call_args.args[0].seed, writer.call_args.args[0].layout_seed), (seed, layout_seed)
-            )
+            self.assertEqual((writer.call_args.args[0].seed, writer.call_args.args[0].layout_seed), (seed, layout_seed))
         roles = []
         for index, argv in enumerate(plan[1:]):
             with contextlib.redirect_stdout(io.StringIO()) as stdout:
