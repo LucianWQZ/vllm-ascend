@@ -66,6 +66,32 @@ retained peaks, budget publications and native admission jointly affect the
 execution path. The measured ON/OFF gain cannot be described solely as fewer
 verification nodes per round or isolated dynamic-policy benefit.
 
+## Implementation path
+
+```text
+TreeSpecConfig.amtb / amtb_profile
+  -> AscendDFlash2TreeSpeculator.propose -> AdaptiveTreeBudget.begin
+  -> DFlash2MegaTreeBuilder.build
+  -> build_tree_from_sorted_child_scores(selection_budget = frozen N)
+  -> TreeDraftTokensHandler publishes (request, slot, generation, N)
+  -> native scheduling and prepare_tree_decode_inputs -> Target forward
+  -> verify_tree_greedy -> TreeCommitCoordinator.commit -> native release
+```
+
+The [host decision](../../../vllm_ascend/worker/v2/spec_decode/tree/adaptive_budget.py)
+uses the actual input batch before draft construction. The
+[builder](../../../vllm_ascend/worker/v2/spec_decode/tree/mega_tree_builder.py)
+passes its frozen N to the native sorted-child stream's stopping condition;
+it does not construct48 nodes and trim them afterward. The
+[publication handler](../../../vllm_ascend/worker/v2/spec_decode/tree/draft_tokens.py)
+checks request/slot/generation again before the scheduler consumes the counts.
+The [model runner](../../../vllm_ascend/worker/v2/model_runner.py) prepares the
+actual root-inclusive inputs and invokes the unchanged Target and greedy tree
+verifier; accepted paths use the native state commit. The separate
+[reservation helper](../../../vllm_ascend/core/amtb_reservation.py) retains peak
+ownership through native free. A changed config/log entry alone is therefore
+insufficient: the benchmark records actual consumed N and Target Query rows.
+
 ## Installation
 
 First install the pinned public core and prerequisite plugin runtime described
@@ -536,54 +562,28 @@ development populations are outside this frozen CSV confirmation. Their
 failures do not qualify or invalidate new-port outputs, which need their own
 checks.
 
-## GSM8K migration: research, not yet device-qualified
+## GSM8K migration: completed diagnostics, no qualified speedup
 
-The same finite8 execution constraints can carry question-only requests;
-GSM8K is explicitly identified as a separate workload, without CSV metadata.
-The adapter validates the official file hash, excludes previously prepared
-question IDs, and freezes 16 training questions with seed 20261205 before any
-model results. Each question is one request; batch order is random and fixed,
-with natural EOS and no replenishment. Questions alone enter the prompt;
-answers remain in a separate file read only after generation and raw export.
+The [GSM8K research recipe](amtb_gsm8k_research.md) fixes the official source,
+16 training-question IDs, template, uniform cap1536, offline answer extraction,
+real finite8 submission and complete hot-service boundary. Each question is an
+independent request; answers never enter model prompts or budget decisions.
+It includes exact commands and compact raw-result CSVs, without private paths.
+The default template remains question-only. An explicit `--gsm-template concise-final-v1` adds a uniform brief-calculation instruction; this is a separate
+input contract, not the original question-only workload or a mixed-style test.
 
-```bash
-git clone https://github.com/openai/grade-school-math.git
-git -C grade-school-math checkout 3101c7d5072418e28b9008a6636bde82a006892c
-python benchmarks/amtb/gsm8k_adapter.py --self-test
-python benchmarks/amtb/gsm8k_adapter.py --prepare --train ./grade-school-math/grade_school_math/data/train.jsonl --exclude-official-ids benchmarks/amtb/gsm8k_known_official_ids.json --seed 20261205 --output ./gsm8k_dev16
-python benchmarks/amtb/run_columnmap.py --run --workload gsm8k-natural --role OFF --model ./target --draft ./draft --requests ./gsm8k_dev16/requests.json --batches ./gsm8k_dev16/batches.json --oracles ./gsm8k_dev16/oracles.json --warmup-cohorts 2 --repeats 2 --output ./gsm8k_off48
-```
+On measured runtime ee8, question-only OFF/ON complete outputs differed on8/16;
+native48/native32 also differed on6/16. Native32, ON and native15 truncated the
+same retained question at1536 tokens. In the same16 concise study, all192
+returns reached EOS, but OFF/ON still differed on6/16. A separate current-runtime
+BS1 first4 adaptation also retained cross-mode forks and a native32 truncation;
+it is not a public BS1 interface. Within-mode repeats were deterministic.
+No study supplies a qualified GSM8K throughput gain or independent CI. Numeric
+answer accuracy, full-token equivalence and lifecycle correctness remain
+separate checks; equal answers cannot waive an implementation mismatch.
 
-Repeat with `--role ON`, `STATIC32`, and `STATIC15`, distinct output paths,
-and `--reference ./gsm8k_off48/results.json`. All use the same question-only
-chat template with thinking disabled, greedy decoding, and a 512-token cap.
-The official training and test hashes, sampling rule, and numeric extraction
-are in the adapter. This small training subset is developmental; it is not a
-full official GSM8K score or an independent held-out claim. The conservative
-exclusion list covers known prepared populations, not every possible prior use.
-
-Strict full-token/EOS/finish equality and numeric answer accuracy are separate.
-Shared math errors and extraction failures stay in the results; they are not
-removed to improve performance. Normal exceptions after model construction
-preserve all returned outputs in `raw_results.json` before task or cross-role
-validation. Cold initialization failure or a forced process kill cannot
-promise a complete raw export. A failed run is not a qualified speed result.
-
-The first native OFF device attempt completed production and retirement/drain,
-but 2/16 questions hit cap 512 in each of WARM/T1/T2: six `length` finishes
-failed the strict EOS qualification gate. Subsequent arms made zero calls.
-All 16 questions were retained in local research source
-`0bec9274aff54eeb66f164568c3e2d4481cb92d9` for uniform cap1536, without changing
-prompts, seeds, or policy. OFF completed naturally; STATIC15/STATIC32/ON each
-truncated the same question and also differed from OFF in full-token outputs.
-That matrix has no qualified speed comparison. This benchmark-only migration
-admits explicit uniform caps512/1024/1536; the public default remains512 and CSV
-caps are unchanged. [The GSM8K research recipe](amtb_gsm8k_research.md) gives the
-fixed official source, minimal exclusion record, actual commands and retained
-negative outcomes. Those local studies do not qualify the current ee8 source;
-its separately planned question-only four-arm validation is still pending.
-Shared mathematical errors remain permissible in the separate task score when
-implementation equality passes; truncation is a distinct lifecycle failure.
-GSM research does not block the qualified bounded CSV scope. BS1 requires its
-own qualified profile and is not implemented by this eight-request runner.
-CSV evidence does not establish general mathematical reasoning gains.
+These negative migration findings do not change the independently confirmed
+finite8 CSV scope. Physical-state/numerical causes are unresolved, and no
+BF16, controller-only or capacity-only diagnosis is claimed. Historical failures
+and raw observations remain available in the research recipe. General math,
+BS1, midflight cancellation and unbounded-arrival support are not qualified.

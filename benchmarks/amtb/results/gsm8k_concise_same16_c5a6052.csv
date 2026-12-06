@@ -1,0 +1,5 @@
+role,measured_source_commit,distinct_seen_questions,warm_returns,measured_returns,uniform_output_cap,actual_target_r_max,all_stop_returns,all_length_returns,first_measured_math_correct,math_denominator,raw_measured_hot_wall_s,raw_measured_visible_tokens,cross_arm_performance_qualified,qualified_comparative_TPS_gain,prompt_template
+OFF,c5a60527c353c3332c37bed882a548f8db8e9402,16,16,32,1536,4,48,0,15,16,81.74365533003584,10342,false,,concise-final-v1
+STATIC32,c5a60527c353c3332c37bed882a548f8db8e9402,16,16,32,1536,7,48,0,16,16,62.94572328985669,9854,false,,concise-final-v1
+ON,c5a60527c353c3332c37bed882a548f8db8e9402,16,16,32,1536,8,48,0,15,16,62.829370180144906,9614,false,,concise-final-v1
+STATIC15,c5a60527c353c3332c37bed882a548f8db8e9402,16,16,32,1536,8,48,0,15,16,83.642757760128,10436,false,,concise-final-v1

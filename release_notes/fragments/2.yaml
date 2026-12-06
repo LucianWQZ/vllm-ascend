@@ -7,4 +7,4 @@ entries:
   - category: performance
     text: Confirmed 23.84% higher complete-hot-service throughput than native OFF48 on the declared 96-request finite8 CSV workload across six independently loaded service groups. The comparison does not establish stable additional benefit over true native STATIC24, and does not qualify GSM8K or BS1.
   - category: documentation
-    text: Documented the tested preinstalled build dependencies and six-service public reproduction, retaining complete service costs, static comparisons, and separate historical results.
+    text: Documented the tested preinstalled build dependencies and six-service public reproduction, retaining complete service costs, static comparisons, separate historical results, and unqualified GSM8K question-only/concise and BS1 diagnostics.

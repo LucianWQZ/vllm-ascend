@@ -1,17 +1,14 @@
 # Natural GSM8K: bounded research reproduction
 
-This is a research recipe, **not qualified GSM8K or BS1 support**. The supported
-CSV96 result remains in [Adaptive tree budgets](adaptive_tree_budgets.md#current-source-csv96-confirmation).
-This revision ports only benchmark cap admission and its CPU tests from local
-research source `0bec9274aff54eeb66f164568c3e2d4481cb92d9` (G). That source ran
-the finite8 observations below; it is not a published release reference.
-Current public source `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` has
-completed its separate CSV96 confirmation and the current-source natural
-question-only GSM8K DEV16 comparison below. The GSM8K comparison failed strict
-cross-arm output/completion qualification; no qualified speed gain is reported.
-Earlier CSV measurement source
-`a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` lacks this cap option. The G
-and separate local BS1 studies below do not validate the current public source.
+This is a research recipe, **not qualified GSM8K or BS1 support**. The qualified
+finite8 CSV96 result remains in [Adaptive tree budgets](adaptive_tree_budgets.md#current-source-csv96-confirmation).
+Public measured runtime `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` completed
+the natural question-only DEV16 study below; strict cross-arm completion/output
+qualification failed. Public head `b289accc7f7a35a206d8d6b672d6788aed033c44`
+publishes that negative result without a new model measurement. Private earlier
+G/BS1 studies and the new same-current-G BS1 study are separate evidence, not
+released execution references or inherited support. Earlier CSV measurement
+`a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` lacks the uniform GSM cap option.
 
 ## Fixed official source and question-only DEV16
 
@@ -133,31 +130,21 @@ run_role ON --reference "$WORK/OFF/results.json"
 run_role STATIC15 --reference "$WORK/OFF/results.json"
 ```
 
-A separately frozen **diagnostic** protocol can instead retain all four
-independent roles even when an earlier arm fails EOS or cross-arm equivalence.
-It must predeclare the same16 question-only inputs, cap1536, source/profile and
-four roles; omit `--reference` in every role so a completed OFF output is not a
-precondition for collecting the remaining raw. This does not waive each
-runner's own completion, ownership or drain guards. Use a separate fresh `WORK`
-for this alternative, not the existing matched-performance output directories.
+A separately frozen **diagnostic** may collect all four independent roles after
+an EOS/equivalence failure. Predeclare the same16 question-only inputs,
+cap1536, source/profile and roles; use a fresh `WORK` and omit `--reference`
+from every call. The later calls are `run_role STATIC32`, `run_role ON` and
+`run_role STATIC15`, after the safety checks below, not a blind `for` loop.
 
-After a child fully exits, check retirement evidence and retention of its raw,
-scores and terminal records. Before the next fresh engine, require native
-retirement and both-TP drain, no remaining owned process/context, and fresh
-idle-device admission through the normal device tooling. A missing cleanup or
-retirement proof, occupied device or transport failure requires resolution;
-it is not permission to continue automatically. These safety conditions differ
-from a task/length/equivalence failure after complete retirement.
-
-For such an explicitly controlled diagnostic, the later calls are `run_role
-STATIC32`, `run_role ON`, and `run_role STATIC15` without references, after the
-checks above. There is no blind `for` loop here. Preserve every raw, score,
-`results.json` or `failure.json` and process exit; do not replace failed inputs
-or resample. Only after all four roles finish, compare complete IDs/text/finish,
-actual source/profile/consumed budgets and drains. Shared mathematical errors
-are scored separately, but length/EOS or implementation mismatches prevent a
-qualified comparative TPS/gain. A diagnostic queue reaching its last child
-is not model qualification or a performance success.
+Each child must fully exit with native retirement and both-TP drain, no remaining
+owned process/context, and fresh idle-device admission before the next engine.
+Resolve missing cleanup/retirement proof, occupied devices or transport errors;
+a diagnostic protocol never waives runner ownership/state guards. Retain all
+raw, scores, terminal files and exits; no replacement or resampling. Only after
+all four roles finish compare full IDs/text/finish, actual source/profile/N and
+drains. Shared math errors are scored separately; length/EOS or implementation
+mismatches still prevent qualified TPS/gain. Completing a diagnostic queue
+is not model qualification or performance success.
 
 Default without `--run` is zero-input/model dry.
 Each role has one warm16 and two measured16 services:48 returns,16 different
@@ -190,129 +177,213 @@ exact `Decimal`, unique `####`, last boxed scalar, otherwise a recorded last-num
 heuristic. Shared mathematical errors remain, with accuracy/parse/length separate
 from full IDs/token/text/finish and lifecycle equality. No answer steers the model.
 
-## Current public-source DEV16: completed, not qualified
+## Current public finite8 DEV16: completed, not qualified
 
-The exact measured plugin was `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f`,
-using the same public common execution base as CSV96. Four fresh engines ran
-OFF48, native32, ON and native15 on the frozen question-only population above.
-Each completed warm16 plus two measured16 services: 192 return instances over
-16 already-seen questions. Technical repeats add no independent population.
+Measured source `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` uses the same
+common execution base as CSV96. Four fresh engines ran the fixed question-only
+population: warm16 plus measured16 twice per role, 192 returns over16 known DEV
+questions. Technical repeats do not add independent populations or justify CI.
 
 | Current-source role | Stop / all returns | Completed math /16 | Actual Target Rmax | Outcome |
 |---|---:|---:|---:|---|
-| Native fixed48 | 48 /48 | 13 | 4 | own completion gate passed |
+| Native fixed48 | 48 /48 | 13 | 4 | own completion passed |
 | Native fixed32 | 45 /48 | 12 | 7 | train5305 truncated |
 | ON15/32 | 45 /48 | 12 | 8 | train5305 truncated |
 | Native fixed15 | 45 /48 | 12 | 8 | train5305 truncated |
 
-All modes repeated their full outputs and per-request metrics exactly across
-warm/T1/T2. Native48 versus native32 differed on six complete outputs;
-native48 versus ON differed on eight. Controller presence is not required for
-a divergence, but budget, layout/capacity and scheduling shapes remain mixed:
-this does not identify BF16, prove a physical state snapshot or clear every
-possible state issue. First4 diagnostics retain two controls, a deterministic
-wording change on train318, and train5305's repeated discussion of whether a
-multiplier means two or three times. No failed question was removed.
+Every mode repeated full outputs and per-request metrics exactly across
+warm/T1/T2. Complete outputs differed on6/16 for native48/native32,8/16 for
+native48/ON,8/16 for native48/native15,6/16 for native32/ON and
+native32/native15, and2/16 for ON/native15. Controller presence is not required
+for a fork, but budget, physical layout and scheduling shapes remain mixed;
+this does not identify BF16 or clear every numerical/state mechanism.
 
-ON actually consumed N15 on 1,016 measured request steps and N32 on 650.
-All six ON native retirements passed the original peak/owner/stock checks,
-and both-TP drains completed. These state observations do not override the
-output/completion failure. Mathematics is assessed separately: three stopped
-errors were shared, and the capped problem adds another task failure.
+Train5305 hit1536 in all three returns of each failed role; no question was
+removed. Three stopped math errors were shared, all parse failures were zero,
+and the capped question adds another task failure. ON consumed N15 on1,016
+measured request steps and N32 on650. Its six finite8 native retirements passed
+peak/owner/stock checks, with both-TP drains; state evidence does not override
+output/completion failure. Per-request observations are not an ordered
+Target-to-request commit ledger or native request-finish latency.
 
-The [four-row observation CSV](../../../benchmarks/amtb/results/gsm8k_question_only_ee8de81.csv)
-retains complete measured hot wall and visible-token counts. Work differs across
-arms, so the comparison gain is blank and all comparative-performance flags are
-false. Those walls are diagnostic observations, not a matched performance
-result or evidence of a GSM8K speedup. This subset is not the full official
-benchmark and does not qualify the CSV profile for general mathematical tasks.
-Same-current-base BS1 lifecycle adaptation and a uniform brief-answer template
-remain separate research work; neither inherits CSV96 qualification.
+The [public four-row CSV](../../../benchmarks/amtb/results/gsm8k_question_only_ee8de81.csv)
+retains complete raw hot walls and visible-token counts. Different trajectories
+make those diagnostic observations: comparative gain is blank, not zero, and
+all qualified-comparison flags are false. This is not a qualified GSM speedup,
+full official benchmark, new HELD, or evidence of general mathematical support.
 
-## Observed G finite8 failures; no qualified speed comparison
+## Relation to the older BS1 script
 
-| G role | Full returns / terminal EOS | First-measured completed math | Outcome |
+The archived `qwen38_test.original.py` declared TP2, `max_num_seqs=1`,
+non-root budget32, Pool64, TopK8, H15, context2048, batched-token limit1024,
+greedy temperature0, a step-by-step/boxed-answer prompt and cap512. It did not
+force eager execution; TopK8 was a declared option, not proof that every old
+consumer used it. Its40 historical question IDs/split remain unresolved.
+The current study uses explicit eager, common Top64, question-only/cap1536,
+finite8 submission and independently recorded actual R. This is not a literal
+reproduction or a matched speed comparison against that older script. The
+current native32 arm is measured anew under the same current finite8 contract.
+An actual R1 adaptation below selects32 for decode, with15 for prefill; it does
+not demonstrate load-switch advantage.
+
+## Same-current-G BS1 first4: closed and unqualified
+
+Separate **private** source `777ae59cd4c3a41e7bfbdb512c77c6e4e9fc98a1`,
+profile `finite1_15_32_v1`, adapted BS1 lifecycle to the current common runtime.
+It is not the public finite8 runner or a public BS1 CLI. The original16 inputs
+and Oracle were validated; indices318/6145/3541/5305 were fixed before results.
+OFF48/native32/ON each returned warm4 plus measured4 twice:36 total returns,
+four known questions, one population, no new HELD or independent CI.
+
+| Private BS1 role | Math correct /4 | Truncated distinct questions | Full-output differences |
 |---|---:|---:|---|
-| OFF48 | 48 / 48 | 13/16 | own EOS/repeat/drain gate passed |
-| STATIC15 | 48 / 45 | 12/16 | cap/EOS failure |
-| STATIC32 | 48 / 45 | 12/16 | cap/EOS failure |
-| ON15/32 | 48 / 45 | 12/16 | cap/EOS failure |
+| OFF48 | 3 | 0 | versus native32:2/4; versus ON:3/4 |
+| Native fixed32 | 2 | 1: train5305 | versus ON:3/4 |
+| ON15/32 | 3 | 0 | differs from both native baselines |
 
-All three failed roles hit train5305 at1536 in warm/T1/T2. Three stopped math
-errors (6145,5413,3422) were shared; zero numeric parse failures. Within each
-role outputs repeated exactly. Across roles, OFF/STATIC32 differed on6/16 full
-token trajectories, OFF/STATIC15 and OFF/ON on8/16. All questions and raw failures
-remain. Truncation and output divergence block matched TPS; shared math mistakes
-alone do not. No speed gain or single numerical cause is established.
+All modes self-repeated complete outputs and metrics deterministically.
+Source/H15, actualR1, budget mapping, slot boundaries and both-worker drain
+checks passed; ON required12 finite1 stock closures, not the finite8 count6.
+STATIC32 exited1 on its retained EOS/cap failure; OFF and ON exited0 but their
+cross-mode full-output forks still block implementation-equivalent comparison.
+**Status: closed, preserved, unqualified; comparative gain=null.** No speed
+ranking, mathematical-transfer qualification or public BS1 support follows.
+The numerical/physical-state cause remains unresolved: do not attribute this
+to BF16, controller or capacity alone. Independent reader SHA256:
+`9aa66fa8001afebd66cd2485f7a0e6f37e7b0073c1d898837379cc00662a0258`.
 
-Eight admitted requests are not necessarily eight actual Target rows. For one
-measured service (both finite8 cohorts), the completed G diagnostics recorded
-the following. T2 had the same counters. Decode/all separates decode forwards
-from all Target forwards, including 16 prefill forwards; Query is the recorded
-logical and physical row total. The two TP workers agreed: count one replica,
-not their sum.
+## Uniform concise template: completion passed, cross-arm comparison failed
 
-| G role | Actual Target Rmax | Decode / all forwards | Logical = physical Query |
-|---|---:|---:|---:|
-| OFF48 | 4 | 258 / 274 | 35,646 |
-| STATIC15 | 8 | 297 / 313 | 15,057 |
-| STATIC32 | 7 | 303 / 319 | 27,862 |
-| ON15/32 | 8 | 280 / 296 | 20,150 |
+Measured research source `c5a60527c353c3332c37bed882a548f8db8e9402` used the same16
+known train questions with explicit `concise-final-v1`: a uniform brief
+calculation instruction and final `####` numeric answer, not an answer-specific
+hint, final-only prompt, new stop string or increased cap. Official question
+text/IDs/hash remain unchanged, but model_prompt and rendered tokens are a
+**different input contract**. Host answers never enter prompt or routing.
 
-ON's proposal R/budget histogram is a decision observation, not an ordered join
-to later Target frames. Across both measured repetitions, per-request metrics
-recorded consumed N15×1016 and N32×650; eight distinct questions showed an
-adjacent consumed 15→32 transition per repetition. Repetition does not make 16
-independent transition samples, and fewer forwards do not prove equal work or
-qualified speed. Ordered Target/request commit mapping and per-R times were
-not emitted.
+All four roles completed warm16+measure16 twice:192/192 EOS returns; actual
+source/input/render/mapping/H15/native retirement and both-TP gates passed.
+Within-mode full outputs and metrics repeated exactly.
 
-Separate local BS1 source `1efbfba2c377b35291428c03531fb62ba3c566c5`
-used these same16 questions/cap1536, one warm and one measured pass. Actual R
-was always1. OFF48 and ON each had32/32 natural EOS returns and13/16 completed
-math answers; native32 had30/32 EOS and12/16, with train5305 truncated twice.
-Each question first consumed N15 and then N32. Complete outputs differed on
-7/16 questions versus OFF48 and8/16 versus native32, despite exact within-mode
-repeats and completed retirement checks. These are different trajectories,
-so no valid BS1 TPS gain is reported. R1 does not test a load-switch advantage.
-The BS1 profile is not implemented by this public finite8 runner and remains
-outside supported scope. Neither the failures nor this small subset establish
-a result for all GSM8K or isolate a single numerical/state cause.
+| c5 template role | Stop / all returns | Math correct /16 | Target Rmax | Comparison |
+|---|---:|---:|---:|---|
+| Native48 | 48 /48 | 15 | 4 | cross-mode forks retained |
+| Native32 | 48 /48 | 16 | 7 | cross-mode forks retained |
+| ON15/32 | 48 /48 | 15 | 8 | cross-mode forks retained |
+| Native15 | 48 /48 | 15 | 8 | cross-mode forks retained |
 
-## Separate same-N15 BS1 diagnostic: equal outputs, retained truncation
+Parse and length failures were zero, but OFF/ON differed on6/16 complete
+outputs, OFF/native32 on8/16, OFF/native15 on6/16, native32/ON and
+native32/native15 on5/16, and ON/native15 on2/16. The study is therefore
+**cross-arm unqualified: gain=null, no CI, new HELD or general GSM support**.
+Observed completion does not establish strict token equivalence or a BF16,
+controller or physical-state cause. Raw walls/tokens differ and cannot supply
+qualified TPS or prompt-to-prompt acceleration. Independent reader SHA256:
+`c600049270c3a3514226f70acf4efa9d12324558cdf0ca7c0703c200ff80b728`.
 
-Local source `38efd7bb974f91fd2efc476e839380b742a32f91` used
-`finite1_fixed15_v1` for three already-seen train questions: 6145, 5305, 1710.
-Both arms consumed only N15 at actual R1; native STATIC15 had C15/16 state
-slots, while fixed-N15 ON kept C48/49. Each arm returned warm 3 plus two measured
-technical repetitions of 3: 9 returns per arm, 18 total, 3 distinct selected
-questions and one seen population. No new independent population was drawn.
+### Explicit research-template commands
 
-The independent report found exact cross-arm equality of full prompt/output
-token IDs, text and finish/EOS signatures in all three services, together with
-all per-request accepted/drafted metrics. This is full-output evidence, not
-merely similar mathematical answers. Source/H15/N15/R1, ownership/slot-boundary
-and both-TP drain checks also passed.
+The explicit template is included in the public benchmark. Its measured
+research ancestor is c5; the inference implementation is byte-identical to ee8.
+The default remains `question-only`, and all preceding question-only commands
+keep their original behavior. This optional recipe does not qualify GSM8K.
+Reuse the fixed official train/exclusions/seed above, create a separate output,
+and do not reuse question-only rendered IDs for the new model prompt:
 
-| Train index | Tokens per return | Finish / terminal EOS | First-measured math |
-|---|---:|---|---|
-| 6145 | 361 | stop / present | incorrect, parsed |
-| 5305 | 1536 | length / absent | incorrect, truncated |
-| 1710 | 202 | stop / present | correct |
+```bash
+CONCISE_DATA="$WORK/train16_concise"
+python benchmarks/amtb/gsm8k_adapter.py --prepare \
+  --train ./grade-school-math/grade_school_math/data/train.jsonl \
+  --exclude-official-ids "$WORK/exclusions.json" --seed 20261205 \
+  --gsm-template concise-final-v1 --max-tokens 1536 \
+  --tokenizer-json "$TARGET/tokenizer.json" \
+  --chat-template "$TARGET/chat_template.jinja" --output "$CONCISE_DATA"
+```
 
-Question 5305 hit the cap in warm/T1/T2 in both arms: six retained length returns.
-Both producers exited 1 on natural-completion checks. The report explicitly
-keeps `all_natural_completion_and_output_equivalence_passed=false` and
-`valid_comparative_TPS_gain=null`. Each arm's accuracy was 1/3 over the three
-distinct questions, with zero parse failures. Shared mathematical errors are allowed in this research;
-they do not waive EOS/cap requirements. No qualified TPS or gain is reported.
+For a separately admitted diagnostic, retain all four arms without references:
 
-The preceding BS1 N32/ON divergence on 8/16 questions and this three-question
-same-N15 result change source, selected question set and budget policy. They
-are different interventions: the latter neither reverses the earlier failure
-nor isolates BF16, concurrency, controller or physical capacity as its cause.
-It does not demonstrate broad GSM8K/BS1 support or a load-switch advantage.
-The compact independent report's SHA256 is
-`06880e316cda6259541b589fb48198682faa38d80bd1f71ee7495c0e0b45dba2`;
-native request-finish timestamps and ordered Target-to-request commit mapping
-were not emitted. This public documentation update adds zero model calls.
+```bash
+CONCISE_WORK="$WORK/concise_runs"
+run_concise_role() {
+  role="$1"
+  python benchmarks/amtb/run_columnmap.py --run --workload gsm8k-natural \
+    --gsm-template concise-final-v1 --role "$role" \
+    --model "$TARGET" --draft "$DRAFT" \
+    --requests "$CONCISE_DATA/requests.json" \
+    --batches "$CONCISE_DATA/batches.json" --oracles "$CONCISE_DATA/oracles.json" \
+    --max-tokens 1536 --warmup-cohorts 2 --repeats 2 \
+    --output "$CONCISE_WORK/$role"
+}
+run_concise_role OFF
+```
+
+After each full exit, check native retirement/both-worker drains, cleanup and
+fresh device admission before running the next line. No blind failure loop:
+
+```bash
+run_concise_role STATIC32
+```
+
+```bash
+run_concise_role ON
+```
+
+```bash
+run_concise_role STATIC15
+```
+
+Keep every raw/score/terminal and all16 questions. Existing offline `score_gsm`
+and scalar scoring APIs remain valid for generated requests; they do not waive
+source/prompt identities, completion or cross-arm gates. No public BS1 CLI is
+introduced by this template.
+
+The [four-row concise result file](../../../benchmarks/amtb/results/gsm8k_concise_same16_c5a6052.csv)
+retains raw walls and token counts with every qualified-comparison flag false.
+It cannot be used to rank speed across different complete outputs.
+
+## Earlier private studies: retained failures, no inherited qualification
+
+The initial OFF-only cap512 attempt retained two truncated questions in each
+of warm/T1/T2; it stopped before any other arm ran. The whole same16 population
+was then retained with a uniform cap1536 in all arms. No long question was deleted.
+
+These are earlier sources and different interventions, not measurements on
+ee8 or b289. Cap1536, question-only and host-only Oracle isolation remain
+important; identical same-mode repeats do not establish cross-mode equality.
+
+| Historical source | Population / returns | Retained observations | Qualified gain |
+|---|---|---|---|
+| G `0bec9274aff54eeb66f164568c3e2d4481cb92d9` | same16;48 per role | OFF48 EOS48/math13; native15/native32/ON EOS45/math12, train5305 capped in warm/T1/T2 | null |
+| BS1 `1efbfba2c377b35291428c03531fb62ba3c566c5` | same16;warm16+measure16,32 per role | OFF/ON EOS32/math13; native32 EOS30/math12; ON/OFF fork7/16, ON/native32 fork8/16 | null |
+| Same-N15 BS1 `38efd7bb974f91fd2efc476e839380b742a32f91` | three seen questions;warm3+2×measure3 per arm,18 total | exact full inputs/output IDs/text/finish and accepted/drafted metrics; train5305 still capped six times | null |
+
+In G, stopped math errors6145/5413/3422 were shared; parse failures were zero.
+OFF/native32 differed on6/16 full trajectories, OFF/native15 and OFF/ON on8/16.
+Actual TargetR was4/8/7/8 for OFF/native15/native32/ON, not external finite8.
+For one measured service, decode/all forwards and logical=physical Query were
+OFF258/274 and35,646; native15 297/313 and15,057; native32 303/319 and27,862;
+ON280/296 and20,150. All includes16 prefills; T2 and both TP replicas agreed,
+so count one replica, not two. Both measured repetitions recorded ON consumed
+N15×1016/N32×650 with eight distinct local15→32 transitions per repetition;
+these are not16 independent transition samples or an ordered Target ledger.
+
+Earlier BS1 used actualR1; each question first consumed15 then32. It did not
+test load-switch benefit. The same-N15 study changed source, selected questions
+and policy: C15/16 native versus C48/49 fixed-N15 ON, both atR1. It retained
+train6145:361tokens/stop/incorrect;5305:1536/length/incorrect;1710:202/stop/correct.
+Both producers exited1, accuracy1/3 each, zero parse failures, and
+`all_natural_completion_and_output_equivalence_passed=false`. Its compact
+reader SHA256 is `06880e316cda6259541b589fb48198682faa38d80bd1f71ee7495c0e0b45dba2`.
+Full equality on those three does not reverse earlier16-question forks or
+isolate BF16, concurrency, controller or physical capacity as their cause.
+
+## Research boundary
+
+Uniform concise research has the completed negative cross-arm outcome above;
+its optional public parser is a reproduction aid, not qualified GSM support.
+It does not change the default question-only recipe or relax any gate. Separate current-G15→24 research completed192
+correct seen-DEV returns, but was preserved without promotion, new HELD or
+public support; its negative native24 point estimate and disclosed worktree I/O
+do not establish stable regression. Neither branch inherits CSV96 or GSM
+qualification. Detailed history remains in the server handoff; no private path,
+unpublished profile or extra BS1 flag is required by the commands above.
