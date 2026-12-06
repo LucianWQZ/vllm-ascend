@@ -9,6 +9,22 @@ from vllm.v1.worker.utils import defaultdict, extract_layer_index
 from vllm_ascend.attention.dsa_v41 import DeepseekV41CacheLayer
 
 
+def _get_replayssm_sharing_hook(forward_context):
+    hook = getattr(utils, "share_replayssm_ring_trackers", None)
+    if callable(hook):
+        return hook
+    if any(getattr(layer, "use_replayssm", False) for layer in forward_context.values()):
+        # Current V2 initializes trackers from bound state in the model owner,
+        # after cache binding. Do not replace that path with zeroed trackers.
+        from vllm.v1.worker.gpu.model_states.mamba_hybrid import MambaHybridModelState
+
+        owner = getattr(MambaHybridModelState, "initialize_kv_cache", None)
+        initializer = getattr(owner, "__globals__", {}).get("initialize_replayssm_ring_trackers")
+        if not callable(initializer):
+            raise RuntimeError("ReplaySSM requires a supported native tracker owner or legacy sharing hook.")
+    return None
+
+
 # Without this patch, it will raise an exception when initialize kv_cache.
 # TODO To remove the patch, we need check why the original bind_kv_cache raises an NotImplementedError.
 def bind_kv_cache(
@@ -36,6 +52,7 @@ def bind_kv_cache(
     """
     # Bind kv_caches to ModelRunner
     assert len(runner_kv_caches) == 0
+    share_trackers = _get_replayssm_sharing_hook(forward_context)
 
     # Convert kv_caches dict to a list of tensors in the order of layer_index.
     index2name = defaultdict(list)
@@ -54,7 +71,8 @@ def bind_kv_cache(
     for layer_name, kv_cache in kv_caches.items():
         forward_context[layer_name].kv_cache = kv_cache
     # vLLM #52506 adds ReplaySSM ring trackers on main.
-    utils.share_replayssm_ring_trackers(ordered_layer_names, forward_context, kv_cache_groups)
+    if share_trackers is not None:
+        share_trackers(ordered_layer_names, forward_context, kv_cache_groups)
 
 
 def bind_kv_cache_to_layers(
@@ -71,6 +89,7 @@ def bind_kv_cache_to_layers(
     allocates per-layer (k, v) tuples, so assign the raw allocation directly,
     matching the Ascend bind_kv_cache patch above.
     """
+    share_trackers = _get_replayssm_sharing_hook(forward_context)
     for layer_name, kv_cache in kv_caches.items():
         layer = forward_context[layer_name]
         if isinstance(layer, DeepseekV41CacheLayer):
@@ -78,4 +97,5 @@ def bind_kv_cache_to_layers(
         else:
             layer.kv_cache = kv_cache
     ordered_layer_names = sorted(kv_caches, key=lambda name: extract_layer_index(name, num_attn_module))
-    utils.share_replayssm_ring_trackers(ordered_layer_names, forward_context, kv_cache_groups)
+    if share_trackers is not None:
+        share_trackers(ordered_layer_names, forward_context, kv_cache_groups)

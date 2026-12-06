@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import inspect
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -122,7 +123,95 @@ def prepare_dflash_inputs_factory(
             kv_cache_block_size=kv_cache_block_size,
         )
 
-    return prepare_with_block_size
+    # The native DFlash caller may also pass its physical block stride.  The
+    # Ascend table already expands physical page IDs into kernel page IDs, so
+    # the existing kernel addresses a contiguous physical page without that
+    # extra argument.  A packed/non-contiguous physical layout needs a separate
+    # mapping; do not silently interpret its stride as a kernel-page stride.
+    def prepare_with_block_stride(
+        input_buffers: InputBuffers,
+        query_slot_mapping: torch.Tensor,
+        context_positions: torch.Tensor,
+        context_slot_mapping: torch.Tensor,
+        sample_indices: torch.Tensor,
+        sample_pos: torch.Tensor,
+        sample_idx_mapping: torch.Tensor,
+        temperature: torch.Tensor,
+        seeds: torch.Tensor,
+        input_batch: InputBatch,
+        num_sampled: torch.Tensor,
+        num_rejected: torch.Tensor,
+        last_sampled: torch.Tensor,
+        next_prefill_tokens: torch.Tensor,
+        input_temperature: torch.Tensor,
+        input_seeds: torch.Tensor,
+        block_table: torch.Tensor,
+        block_size: int,
+        block_stride: int,
+        cp_rank: int,
+        cp_size: int,
+        cp_interleave: int,
+        parallel_drafting_token_id: int,
+        num_query_per_req: int,
+        num_speculative_steps: int,
+        max_num_reqs: int,
+        max_num_tokens: int,
+        max_model_len: int,
+        sample_from_anchor: bool = False,
+        num_reqs_override: int | None = None,
+    ) -> None:
+        if (
+            type(block_size) is not int
+            or block_size <= 0
+            or type(block_stride) is not int
+            or block_stride != block_size
+        ):
+            raise NotImplementedError(
+                "DFlash on Ascend requires contiguous physical KV blocks "
+                f"(block_stride == block_size); got {block_stride!r} and {block_size!r}"
+            )
+        prepare_with_block_size(
+            input_buffers,
+            query_slot_mapping,
+            context_positions,
+            context_slot_mapping,
+            sample_indices,
+            sample_pos,
+            sample_idx_mapping,
+            temperature,
+            seeds,
+            input_batch,
+            num_sampled,
+            num_rejected,
+            last_sampled,
+            next_prefill_tokens,
+            input_temperature,
+            input_seeds,
+            block_table,
+            block_size,
+            cp_rank,
+            cp_size,
+            cp_interleave,
+            parallel_drafting_token_id,
+            num_query_per_req,
+            num_speculative_steps,
+            max_num_reqs,
+            max_num_tokens,
+            max_model_len,
+            sample_from_anchor,
+            num_reqs_override,
+        )
+
+    # Inspect the actual helper protocol, including callbacks installed by an
+    # earlier set_attn, rather than guessing it from a package version string.
+    try:
+        parameters = tuple(inspect.signature(dflash_speculator.prepare_dflash_inputs).parameters)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Unsupported native DFlash input-preparation signature") from exc
+    expected = ("block_size", "block_stride", "cp_rank") if "block_stride" in parameters else ("block_size", "cp_rank")
+    if "block_size" not in parameters or parameters[parameters.index("block_size") :][: len(expected)] != expected:
+        raise RuntimeError("Unsupported native DFlash input-preparation signature")
+    return prepare_with_block_stride if "block_stride" in parameters else prepare_with_block_size
 
 
 class AscendDFlashSpeculator(LmheadTPDraftSamplingMixin, DFlashSpeculator):

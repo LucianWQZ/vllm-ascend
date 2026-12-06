@@ -16,8 +16,10 @@
 # limitations under the License.
 # This file is a part of the vllm-ascend project.
 #
+import inspect
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
 
 import torch
@@ -94,13 +96,18 @@ class ModelAclGraphManager(ModelCudaGraphManager):
         varlen_decode: bool = False,
         ubatch_runner: UBatchRunner | None = None,
     ):
-        # vLLM main (#51700) passes the microbatch runner into the graph
-        # manager.
+        parent_parameters = inspect.signature(super().__init__).parameters
+        if "decode_query_lens" in parent_parameters:
+            decode_shape = vllm_config.get_decode_cudagraph_query_lens(decode_query_len)
+        elif "decode_query_len" in parent_parameters:
+            decode_shape = decode_query_len
+        else:
+            raise TypeError("Unsupported upstream graph-manager decode-query protocol")
         super().__init__(
             vllm_config,
             device,
             cudagraph_mode,
-            decode_query_len,
+            decode_shape,
             lora_capture_cases=lora_capture_cases,
             varlen_decode=varlen_decode,
             ubatch_runner=ubatch_runner,
@@ -111,6 +118,32 @@ class ModelAclGraphManager(ModelCudaGraphManager):
         self.capture_sizes = collect_sorted_captured_token_sizes(self._capture_descs)
         if super().needs_capture():
             set_graph_params(self.capture_sizes)
+
+    def _init_candidates(self) -> None:
+        super()._init_candidates()
+        from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
+
+        tree_shape = TreeShape.from_config(self.vllm_config)
+        if tree_shape is None:
+            return
+
+        # Pure FULL graphs are keyed by tokens. Capture each eligible gear
+        # with the uniform target topology so the correct Tree mask is fixed
+        # in the graph. Separate decode routines are already request-shaped.
+        query_len = tree_shape.target_verification_width
+        remap = {}
+        for desc in self._capture_descs.get(CUDAGraphMode.FULL, ()):
+            if desc.uniform_token_count == query_len:
+                remap[desc] = desc
+            elif desc.uniform_token_count is None and desc.num_tokens % query_len == 0:
+                num_reqs = desc.num_tokens // query_len
+                if 0 < num_reqs <= self.max_num_reqs:
+                    remap[desc] = replace(desc, num_reqs=num_reqs, uniform_token_count=query_len)
+        self._capture_descs.pop(CUDAGraphMode.PIECEWISE, None)
+        if CUDAGraphMode.FULL in self._capture_descs:
+            self._capture_descs[CUDAGraphMode.FULL] = list(remap.values())
+        for key, candidates in self._candidates.items():
+            self._candidates[key] = [remap[desc] for desc in candidates if desc in remap]
 
     def init_breakable_cg_runner(self, model: nn.Module) -> None:
         if self.breakable_cg_runner is None:

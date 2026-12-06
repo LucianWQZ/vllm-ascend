@@ -376,3 +376,47 @@ KVPP supports non-hybrid MLA/SFA models with eager execution or `PIECEWISE` grap
 KVPP can be combined with `MooncakeConnectorV2` for P/D disaggregation and `AscendStoreConnector` for KV pooling under the connector-specific restrictions in the [KVPP guide](../feature_guide/kvpp.md#kv-transfer-configuration). Enable KVPP only on the prefill node for P/D disaggregation. `MultiConnector` can combine these connectors; each child must satisfy its own type and role requirements.
 
 PCP gathers prefill KV before cache writes. KVPP layer broadcasts restore prior-forward cache contents before attention; the broadcast decision uses the global scheduled batch rather than PCP-local segment offsets.
+
+## DFlash2 MegaTree
+
+MegaTree adds tree verification for BF16 Qwen3.x hybrid models with a DFlash2
+draft model on Model Runner V2. It scores transitions across 64 candidates at
+each of the 15 draft steps and uses a best-first search to fill the tree on
+device.
+
+This initial integration targets upstream vLLM commit
+`c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15`. Use that revision when validating
+the experimental tree path; the ordinary non-tree compatibility matrix is
+unchanged. MegaTree does not support Model Runner V1.
+
+Build and install the selected core checkout with the standard source
+installation procedure (`VLLM_TARGET_DEVICE=empty pip install -e .` in the
+vLLM checkout), then install this plugin. This generates the core's
+`vllm/_version.py` from its own Git metadata. Merely prepending a different
+source checkout to an existing installation can leave stale generated version
+metadata. Do not copy an old `_version.py` or override the version to select
+an incompatible API. The graph adapters below select their upstream API by
+module and constructor capabilities rather than a release string.
+
+To enable MegaTree, set `num_speculative_tokens` to 15 in the `dflash`
+speculative configuration and add the following to `additional_config`.
+
+```json
+{
+  "tree_spec_config": {
+    "budget": 32
+  }
+}
+```
+
+Omit `tree_spec_config` to keep the standard decoding path. When supplied, it
+must be an object with an integer `budget` from 1 through 128. Its only optional
+field is `candidate_size`, which defaults to 64 and must be 64. A null value,
+an empty object, or an `enabled` field raises a configuration error.
+
+The budget counts non-root nodes per request. With budget 32, the target
+verifies up to 33 rows per request and the draft runs 16 query rows.
+Asynchronous scheduling reserves space for every proposed tree node.
+
+MegaTree uses greedy verification and a draft checkpoint with contiguous
+rank-256 BF16 codebooks. Keep the pipeline and context parallel sizes at 1.

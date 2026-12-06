@@ -24,6 +24,51 @@ import vllm_ascend.mrv2_utils as mrv2_utils
 from vllm_ascend.mrv2_utils import use_v2_model_runner
 
 
+@pytest.fixture(autouse=True)
+def legacy_runner_capabilities(monkeypatch):
+    """Existing selection cases exercise a core that provides both runners."""
+    monkeypatch.setattr(mrv2_utils, "find_spec", lambda name: object())
+    monkeypatch.setattr(mrv2_utils, "envs_vllm", SimpleNamespace(VLLM_USE_V2_MODEL_RUNNER=None))
+    monkeypatch.delenv("VLLM_USE_V2_MODEL_RUNNER", raising=False)
+
+
+@pytest.fixture
+def v2_only_core(monkeypatch):
+    monkeypatch.setattr(mrv2_utils, "find_spec", lambda name: None)
+    monkeypatch.delattr(mrv2_utils.envs_vllm, "VLLM_USE_V2_MODEL_RUNNER")
+
+
+@pytest.mark.parametrize("raw_override", [None, "1"])
+def test_v2_only_core_has_no_legacy_env_getter(monkeypatch, v2_only_core, raw_override):
+    if raw_override is not None:
+        monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", raw_override)
+
+    assert use_v2_model_runner(SimpleNamespace()) is True
+
+
+@pytest.mark.parametrize("raw_override", ["0", "true", ""])
+def test_v2_only_core_rejects_v1_or_invalid_override(monkeypatch, v2_only_core, raw_override):
+    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", raw_override)
+
+    with pytest.raises(ValueError, match="V1 is unavailable"):
+        use_v2_model_runner(SimpleNamespace())
+
+
+def test_v2_only_core_rejects_blacklist_without_fabricating_v1(v2_only_core):
+    config = SimpleNamespace(speculative_config=SimpleNamespace(method="suffix"))
+
+    with pytest.raises(ValueError, match="does not provide a V1 fallback"):
+        use_v2_model_runner(config)
+
+
+@pytest.mark.parametrize("missing_module", ["gpu_model_runner", "gpu_input_batch"])
+def test_partial_v1_capability_cannot_fall_back(monkeypatch, missing_module):
+    monkeypatch.setattr(mrv2_utils, "find_spec", lambda name: None if name.endswith(missing_module) else object())
+
+    with pytest.raises(ValueError, match="does not provide a V1 fallback"):
+        use_v2_model_runner(SimpleNamespace(additional_config={"draft_window_size": 512}))
+
+
 @pytest.mark.parametrize("env_value", [True, False])
 def test_environment_override_wins(monkeypatch, env_value):
     monkeypatch.setattr(mrv2_utils.envs_vllm, "VLLM_USE_V2_MODEL_RUNNER", env_value)
@@ -239,10 +284,10 @@ def test_validation_is_decoupled_from_upstream():
 def test_apply_config_patch_is_wired(monkeypatch):
     from vllm.config.vllm import VllmConfig
 
-    original_property = VllmConfig.use_v2_model_runner
-    original_validate = VllmConfig._validate_v2_model_runner
-
-    monkeypatch.setattr("vllm.config.vllm.HAS_TRITON", False)
+    # Register restoration even when a V2-only core no longer defines these
+    # extension points. The production patch supplies Ascend's V2 selection.
+    monkeypatch.setattr(VllmConfig, "use_v2_model_runner", None, raising=False)
+    monkeypatch.setattr(VllmConfig, "_validate_v2_model_runner", None, raising=False)
 
     mrv2_utils.apply_v2_model_runner_config_patch()
     assert isinstance(VllmConfig.use_v2_model_runner, property)
@@ -255,6 +300,4 @@ def test_apply_config_patch_is_wired(monkeypatch):
     mrv2_utils.apply_v2_model_runner_config_patch()
     VllmConfig._validate_v2_model_runner(object())
 
-    # Restore the upstream class state so later tests are unaffected.
-    monkeypatch.setattr(VllmConfig, "use_v2_model_runner", original_property)
-    monkeypatch.setattr(VllmConfig, "_validate_v2_model_runner", original_validate)
+    # The fixture restores the upstream class, including absent attributes.
