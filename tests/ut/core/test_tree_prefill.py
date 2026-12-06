@@ -84,7 +84,7 @@ class Scheduler:
     def __init__(self, context):
         self.__dict__.update(context)
     def schedule(self, throttle_prefills=False):
-        self.native_calls += 1
+        self.native_calls, self.native_spec_tokens = self.native_calls + 1, self.num_spec_tokens
         if self.raise_native:
             raise RuntimeError("native schedule failed")
         scheduled_new_reqs = []
@@ -212,13 +212,62 @@ class TestTreeFiniteProfile(unittest.TestCase):
         self.assertIsNone(scheduler._amtb_reservation)
         self.assertNotIn("allocate_slots", vars(scheduler.kv_cache_manager))
         self.assertEqual(len(scheduler.running), 8)
-        for budget in (15, 32, 48):
-            scheduler, _, _, _ = self.make(mode="OFF", budget=budget)
-            scheduler.schedule()
+        for budget in (15, 24, 32, 48):
+            scheduler, _, requests, _ = self.make(mode="OFF", budget=budget)
+            result = scheduler.schedule()
             self.assertEqual((len(scheduler.running), scheduler.native_calls), (1, 1))
+            self.assertEqual(scheduler.native_spec_tokens, budget)
+            self.assertEqual(result.num_scheduled_tokens, {requests[0].request_id: requests[0].num_tokens})
+            self.assertEqual(len(result.scheduled_new_reqs), 1)
+            self.assertEqual(result.num_spec_tokens_to_schedule, 15)
             self.assertEqual(scheduler.num_spec_tokens, 15)
+            self.assertFalse(scheduler._tree_single_prefill)
+            self.assertFalse(scheduler._tree_decode_only)
             self.assertIsNone(scheduler._amtb_reservation)
             self.assertNotIn("allocate_slots", vars(scheduler.kv_cache_manager))
+
+    def test_native24_does_not_enable_ON_C24_or_unknown_capacities(self):
+        with self.assertRaisesRegex(ValueError, "native C48"):
+            self.make(mode="ON", budget=24)
+        for budget in (0, 16, 23, 25, 49):
+            with self.subTest(budget=budget), self.assertRaisesRegex(ValueError, "fixed H15"):
+                self.make(mode="OFF", budget=budget)
+
+    def test_native24_keeps_eager_sync_queue_and_no_padding_guards(self):
+        for change in ("eager", "async", "chunked", "prefix", "queue", "padding"):
+            scheduler, _, requests, _ = self.make(mode="OFF", budget=24)
+            if change == "eager":
+                scheduler.vllm_config.model_config.enforce_eager = False
+            elif change == "async":
+                scheduler.scheduler_config.async_scheduling = True
+            elif change == "chunked":
+                scheduler.scheduler_config.enable_chunked_prefill = True
+            elif change == "prefix":
+                scheduler.vllm_config.cache_config.enable_prefix_caching = True
+            elif change == "queue":
+                scheduler.waiting = deque(scheduler.waiting)
+            else:
+                requests[0].num_output_placeholders = 1
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                scheduler.schedule()
+            self.assertEqual(scheduler.native_calls, 0)
+            self.assertEqual(scheduler.kv_cache_manager.calls, 0)
+            self.assertIsNotNone(scheduler._tree_schedule_failed)
+
+    def test_all_native_capacities_restore_depth_and_flags_after_native_exception(self):
+        for budget in (15, 24, 32, 48):
+            scheduler, _, _, _ = self.make(mode="OFF", budget=budget)
+            scheduler.raise_native = True
+            with self.subTest(budget=budget), self.assertRaisesRegex(RuntimeError, "native schedule failed"):
+                scheduler.schedule()
+            self.assertEqual(scheduler.native_calls, 1)
+            self.assertEqual(scheduler.native_spec_tokens, budget)
+            self.assertEqual(scheduler.num_spec_tokens, 15)
+            self.assertFalse(scheduler._tree_single_prefill)
+            self.assertFalse(scheduler._tree_decode_only)
+            with self.assertRaisesRegex(ValueError, "previous finite8"):
+                scheduler.schedule()
+            self.assertEqual(scheduler.native_calls, 1)
 
     def test_real_native_controls_isolate_and_zero_admission_uses_one_decode_fallback(self):
         scheduler, _, _, _ = self.make(mode="OFF")

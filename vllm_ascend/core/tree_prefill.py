@@ -73,8 +73,8 @@ def validate_scope(s):
         "Streaming/multimodal/deferred waiting modes are unsupported",
     )
     require(
-        s.dynamic_sd_lookup is None and s.num_spec_tokens == 15 and s.tree_budget in (15, 32, 48),
-        "Expected fixed H15, C15/C32/C48 TreeScheduler",
+        s.dynamic_sd_lookup is None and s.num_spec_tokens == 15 and s.tree_budget in (15, 24, 32, 48),
+        "Expected fixed H15, C15/C24/C32/C48 TreeScheduler",
     )
     for r in (*s.running, *s.waiting):
         sampling = r.sampling_params
