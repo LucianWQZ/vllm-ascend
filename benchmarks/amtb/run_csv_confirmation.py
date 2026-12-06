@@ -102,9 +102,9 @@ def commands(args):
             "--cohorts",
             str(COHORTS),
             "--seed",
-            str(SEED),
+            str(getattr(args, "seed", SEED)),
             "--layout-seed",
-            str(LAYOUT_SEED),
+            str(getattr(args, "layout_seed", LAYOUT_SEED)),
             "--cohorts-per-service",
             str(COHORTS_PER_SERVICE),
             "--output",
@@ -221,6 +221,30 @@ class SelfCheck(unittest.TestCase):
         self.assertEqual(plan["status"], "DRY_RUN_NOT_EXECUTED")
         self.assertEqual(len(plan["commands"]), 10)
 
+    def test_explicit_seed_dry_run_only_changes_population_draw(self):
+        args = argparse.Namespace(model="target", draft="draft", output="fresh")
+        baseline = commands(args)
+        defaults = argparse.Namespace(**vars(args), seed=SEED, layout_seed=LAYOUT_SEED)
+        self.assertEqual(commands(defaults), baseline)
+        with (
+            patch.object(Path, "mkdir", side_effect=AssertionError("No output writes")),
+            patch.object(subprocess, "run", side_effect=AssertionError("No child processes")),
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+        ):
+            argv = ["--model", "target", "--draft", "draft", "--output", "fresh"]
+            argv.extend(("--seed", "0", "--layout-seed", "202612070200"))
+            self.assertEqual(main(argv), 0)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["status"], "DRY_RUN_NOT_EXECUTED")
+        expected = [list(argv) for argv in baseline]
+        expected[0][expected[0].index("--seed") + 1] = "0"
+        expected[0][expected[0].index("--layout-seed") + 1] = "202612070200"
+        self.assertEqual(result["commands"], expected)
+        for first in range(1, 10, 3):
+            for option in ("--requests", "--batches"):
+                paths = {argv[argv.index(option) + 1] for argv in expected[first : first + 3]}
+                self.assertEqual(len(paths), 1)
+
     def test_real_child_parsers_and_matched_references(self):
         args = argparse.Namespace(model="target", draft="draft", output="fresh")
         plan = commands(args)
@@ -244,13 +268,17 @@ class SelfCheck(unittest.TestCase):
             module.__dict__.update(argparse=argparse, json=json, Path=Path, time=time, write_population=None)
             exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), module.__dict__)
             modules.append(module)
-        with (
-            patch.object(modules[0], "write_population", return_value={}) as writer,
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(modules[0].main(plan[0][2:]), 0)
-        self.assertEqual(writer.call_count, 1)
-        self.assertEqual((writer.call_args.args[0].seed, writer.call_args.args[0].layout_seed), (SEED, LAYOUT_SEED))
+        for seed, layout_seed in ((SEED, LAYOUT_SEED), (0, 202612070200)):
+            generation = commands(argparse.Namespace(**vars(args), seed=seed, layout_seed=layout_seed))[0]
+            with (
+                patch.object(modules[0], "write_population", return_value={}) as writer,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(modules[0].main(generation[2:]), 0)
+            self.assertEqual(writer.call_count, 1)
+            self.assertEqual(
+                (writer.call_args.args[0].seed, writer.call_args.args[0].layout_seed), (seed, layout_seed)
+            )
         roles = []
         for index, argv in enumerate(plan[1:]):
             with contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -312,6 +340,8 @@ def main(argv=None):
     mode.add_argument("--self-test", action="store_true")
     for name in ("model", "draft", "output"):
         parser.add_argument("--" + name)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--layout-seed", type=int, default=LAYOUT_SEED)
     args = parser.parse_args(argv)
     if args.self_test:
         result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(SelfCheck))
