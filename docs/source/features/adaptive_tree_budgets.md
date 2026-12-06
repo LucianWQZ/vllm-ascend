@@ -227,6 +227,22 @@ perform independent result review, infer confidence intervals, or declare a
 published population fresh again. A partial run is retained for diagnosis;
 the wrapper never overwrites or resumes it automatically.
 
+After all nine producer-qualified children complete, the wrapper writes
+`summary.json` with each role's pooled hot wall, visible tokens and TPS, plus
+the three matched service effects. Recompute the same accounting from existing
+results without starting a model:
+
+```bash
+python benchmarks/amtb/run_csv_confirmation.py --summarize --output ./csv48_reproduction
+```
+
+The output is explicitly `ACCOUNTING_ONLY`, with
+`independent_comparison="REQUIRED"`. It checks recorded producer flags and
+identities/matched token work; it does not independently requalify raw outputs,
+Oracles or retirement, infer confidence intervals, or declare success. The three
+independently loaded service groups give n=3; their technical repetitions are
+not additional independent observations.
+
 The primary current-run metric is the complete hot finite-service wall after
 warmup: request preparation, enqueue/resume, all generation, each cohort's
 required retirement checks, and both TP drains are inside it. A loaded engine

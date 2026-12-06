@@ -11,9 +11,14 @@ AMTB's online budget controller is a separate dependent change.
 The experimental tree path requires the public
 [chenaoxuan/vllm core commit](https://github.com/chenaoxuan/vllm/commit/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15)
 `c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15` and Model Runner V2. This does not
-change the ordinary non-tree release compatibility matrix. The new port has
-CPU checks; model correctness and performance on this port remain pending.
-Previous experiments on another checkout are not validation of this source.
+change the ordinary non-tree release compatibility matrix. CPU and isolated
+native-field checks alone do not establish full-model support. The dependent
+AMTB integration has completed the documented [current-source CSV48
+confirmation](adaptive_tree_budgets.md#current-source-csv48-confirmation),
+including complete outputs, native retirement/both-TP drain and OFF/ON/static
+costs. That evidence covers its profiled finite8 CSV path; it does not qualify
+standalone unprofiled execution or general serving, GSM8K, BS1, other models or
+Graph modes. Previous experiments on another checkout do not validate this source.
 
 ## Install the pinned core
 
