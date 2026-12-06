@@ -94,6 +94,16 @@ class AscendTreeMambaHybridAttnMetadata(MambaHybridAttnMetadata):
         # reads as a linear row (``tree_num_nodes == 0``) and owns no token, so
         # the extra entries are never used as a node.
         kwargs["tree_parents"] = _pad_batch_rows(self.tree_parents, num_reqs)
+        if (
+            isinstance(self.tree_depths, torch.Tensor)
+            and self.tree_depths.dtype in (torch.int32, torch.int64)
+            and self.tree_depths.shape == self.tree_parents.shape
+            and self.tree_depths.device == self.tree_parents.device
+            and not attn_metadata_builder.use_full_cuda_graph
+            and getattr(getattr(attn_metadata_builder.vllm_config, "model_config", None), "enforce_eager", False)
+            is True
+        ):
+            kwargs["tree_depths"] = _pad_batch_rows(self.tree_depths, num_reqs)
         if self.tree_num_nodes is not None:
             kwargs["tree_num_nodes"] = _pad_batch_rows(self.tree_num_nodes, num_reqs)
         if self.tree_prev_path is not None and self.tree_prev_num_sampled is not None:
