@@ -16,11 +16,13 @@ core’s Ascend align/ReplaySSM context modes are explicitly rejected; they are
 not qualified by this profile. Unsupported configuration is rejected before activation.
 Other checkpoints are not qualified. There is no automatic semantic classifier
 or answer-dependent routing. Checkpoints are supplied by the caller, not shipped
-with this repository.
+with this repository. The [current-source CSV96 confirmation](#current-source-csv96-confirmation)
+measured the complete product path; earlier a877 CSV48 and prototype results
+remain separately identified below.
 
 The client enqueues all eight requests together; actual native Target R can be
-smaller. Complete prefills run in isolation, then the batch drains naturally
-without replacement arrivals. ON prefill proposals use
+smaller. Each complete prefill runs in isolation; the finite request set drains
+naturally without replacement arrivals. ON prefill proposals use
 15 nodes. At each actual ON proposal, decode request count R>=5 selects 15;
 R<=4 selects 32. The decision is frozen through construction and publication.
 This R is host metadata for the current proposal, not a prediction of the next
@@ -42,6 +44,28 @@ unbounded arrivals are outside the declared initial scope. To return to OFF48,
 start a fresh default-OFF native instance; this does not promise an in-place
 capacity conversion or recovery from a failed worker.
 
+The external finite8 submission is not a promise of eight actual Target rows.
+All comparison arms use `max_num_seqs=8`, a 2048-token scheduling/context limit,
+`gpu_memory_utilization=0.85`, and the same enqueue/drain protocol. The native
+KV allocator still decides admission from actual free blocks and headroom.
+After an unsuccessful complete-prefill admission, the common scheduler can
+advance the resident decode set before admitting another request. ON's
+request-local reservation can retain 16 narrow GDN states instead of native
+C48's 49 while preserving the physical C48 layout. Each successful request
+peak remains allocated until native release; lowering a later logical budget
+does not reclaim live peak state.
+
+The ON helper validates all fifteen native cache groups and stock conservation,
+`B = 1 + free + held`, with an actual typed-pool lower bound of 2025 blocks.
+This is not a token count, memory size, or fixed actual pool size: the conservative
+wide-owner bound is `10*49 + 4*3 + 1*4 = 506` blocks, and `1 + 4*506 = 2025`
+includes the null block. First growth requires all eight requests admitted and
+at most four live owners. At most four distinct owners may grow during a cohort;
+retired owners cannot reenter and new requests cannot join. These checks,
+retained peaks, budget publications and native admission jointly affect the
+execution path. The measured ON/OFF gain cannot be described solely as fewer
+verification nodes per round or isolated dynamic-policy benefit.
+
 ## Installation
 
 First install the pinned public core and prerequisite plugin runtime described
@@ -52,8 +76,15 @@ leaves. Apply it to that core checkout before its normal editable installation:
 ```bash
 git -C ../vllm-core apply --check "$PWD/patches/amtb/vllm-c410-prefill-isolation.patch"
 git -C ../vllm-core apply "$PWD/patches/amtb/vllm-c410-prefill-isolation.patch"
-(cd ../vllm-core && VLLM_TARGET_DEVICE=empty python -m pip install -e .)
+(cd ../vllm-core && VLLM_TARGET_DEVICE=empty python -m pip install --no-deps --no-build-isolation -e .)
 ```
+
+These installation flags require the preinstalled tested dependency stack;
+see the runtime guide's [build-environment distinction](tree_speculation.md#install-the-pinned-core).
+They are not a shortcut for installing dependencies into an empty virtualenv.
+Rebuild the selected prerequisite/feature checkout with normal custom kernels
+enabled and the pinned public Catlass dependency. No experiment-local native
+binary links or old private runtime directory are needed.
 
 The two opt-in flags let the custom tree scheduler admit one complete prefill
 or decode the resident set without admitting a replacement. Without the flags,
@@ -149,11 +180,11 @@ Using the seeds with the default public layout matched only 37/48 old prompts
 in the audit. New seed mode is a same-family retest, not a reconstruction of
 those 48 requests. The exposed historical 48 inputs are regression data, not a
 new independent confirmation. No answers are fed to the model. Use the same
-runner with role `OFF`, `ON`, `STATIC15`, or
-`STATIC32`. Bounded public OFF-to-ON-to-OFF smoke passed using fresh engines;
-the four-arm calibration completed with native fixed15 selected as the
-static reference. The subsequent CSV48 confirmation passed for the declared
-finite8 scope; its complete costs and limitations are reported below. Current
+runner with role `OFF`, `ON`, `STATIC15`, `STATIC24`, or
+`STATIC32`. Bounded public OFF-to-ON-to-OFF smoke passed using fresh engines.
+Earlier a877 calibration selected native fixed15 for CSV48; the current ee8
+five-arm development calibration selected native fixed24 before the new CSV96
+draw. Both confirmations and their distinct sources are reported below. Current
 runner status is printed on default invocation; it must not be mistaken for a
 successful model measurement. Model and draft paths are explicit user arguments.
 
@@ -276,7 +307,145 @@ capacity, loaded source, budget publications, Target R/Query counters, native
 retirement, and both worker-local device synchronizations. Logical budget,
 physical capacity, and actual admitted request count are separate observations.
 
-## Current-source CSV48 confirmation
+### Six-service recipe for the current CSV96 confirmation
+
+Public integration source `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` adds
+shared execution improvements equally to all roles; ON remains the 15-to-32
+C48 profile. Its complete five-arm development run passed all 240 returns on
+16 already seen requests and two technical repeats. ON/OFF was +31.568647%
+TPS, while ON was 1.438599% lower in TPS than the best measured native STATIC24.
+Those development values are not an independent confirmation or a measurement
+of a877. Source, common execution configuration, profile, static reference,
+population and complete-hot metric were frozen before the independent CSV96
+draw. All eighteen jobs and the independent full-quality review subsequently
+completed; the [CSV96 result](#current-source-csv96-confirmation) is separate
+from that development selection.
+
+The actual wrapper parser accepts `--services 6 --static-budget 24`. With the
+new frozen seeds, one complete population draw creates twelve cohorts and
+slices them into six 16-request services; it never redraws between roles:
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1 CUDA_VISIBLE_DEVICES=0,1
+python benchmarks/amtb/run_csv_confirmation.py --model ./target --draft ./draft --services 6 --static-budget 24 --seed 2026120609001 --layout-seed 2026120609002 --output ./csv96_reproduction --run
+```
+
+Select two authorized idle chips for your own run. This command uses the public
+Python environment and checkpoints supplied by the caller, without an internal
+launcher or task deadline. Each of eighteen sequential children loads a fresh
+engine, warms on two full cohorts, then measures both cohorts twice. Role order
+is OFF/ON/STATIC24, ON/STATIC24/OFF, STATIC24/OFF/ON, repeated over S00 through S05.
+All roles use the same source, common profile and service inputs. There are
+96 distinct tasks, six independent service groups and 864 warm/measured returns;
+technical repetitions do not increase independent n.
+
+The main clock remains the complete measured hot service, including production
+prepare, enqueue/control/generation, cohort retirement and both TP drains.
+Warmup, cold initialization, deployment preparation and offline work remain
+separate. Required lifecycle checks stay inside production timing. The public
+recipe does not claim an in-place ON-to-OFF restore, arbitrary arrivals, native
+per-request finish times or general GSM8K support. Early EOS before all prefills
+still fails closed. Replaying published seeds is reproduction data, not a fresh
+independent confirmation; changing source after exposure requires new validation.
+
+Without `--run` the same command only prints its plan. Accounting of the complete
+existing eighteen results is also public and starts no models:
+
+```bash
+python benchmarks/amtb/run_csv_confirmation.py --summarize --services 6 --static-budget 24 --output ./csv96_reproduction
+```
+
+Its `ACCOUNTING_ONLY` summary assumes producer-qualified results and reports
+pooled wall/tokens/TPS and all six service effects. It does not replace independent
+raw/Oracle/state/source qualification or declare a statistical success. The
+earlier a877 CSV48 evidence below and historical V36 result remain separate.
+
+## Current-source CSV96 confirmation
+
+Measured source `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` uses the
+documented pinned core/companion patch and common execution changes equally
+across OFF, ON and the selected true native STATIC24. OFF and ON keep physical
+C48/49 root-inclusive states; STATIC24 uses native C24/25. Static24 was selected
+on the separate seen16 five-arm development run before drawing this population.
+This is not a post-hoc choice on the confirmation data.
+
+All **96 new requests** were retained: twelve finite8 cohorts, split into
+**six independently loaded 16-request service groups**, two technical repetitions
+per role, and eighteen fresh-engine jobs in balanced order. All **864 returns**
+(288 warm, 576 measured) passed full input/output IDs, text, exact CSV conversion,
+EOS/finish, H15 and actual budget consumption, source/profile, native retirement and both-TP
+drain before costs were compared. Technical repeats do not increase independent n.
+
+| Role | Pooled measured hot wall/s | Visible token/s | Actual Target Rmax |
+|---|---:|---:|---:|
+| OFF, C48 | 270.592433420 | 239.718455 | 4 |
+| Native STATIC24, C24 | 219.813063230 | 295.096202 | 8 |
+| ON, C48, proposal budgets 15/32 | 218.500628000 | 296.868712 | 8 |
+
+Each role produced **64,866 measured visible tokens**. ON/OFF pooled TPS was
+**+23.8406%**; complete hot wall decreased **19.2510%**, computed as
+`1 - 218.5006280001253 / 270.5924334197771`. All six matched service effects
+were positive. ON/STATIC24 pooled TPS was **+0.6007%**, with five positive
+service effects and one negative effect. These data confirm the declared
+OFF-to-ON product comparison, but **do not confirm stable additional dynamic
+benefit over native STATIC24** and do not establish equivalence.
+
+The descriptive paired log-ratio Student-t summaries use n=6 and df=5:
+
+| Reference | Geometric mean service TPS gain | Descriptive log-t interval |
+|---|---:|---:|
+| OFF48 | +23.4937% | [+14.1346%, +33.6202%] |
+| Native STATIC24 | +0.6078% | [-0.4524%, +1.6792%] |
+
+These intervals assume independent service groups and approximately normal
+paired log ratios, with only six groups. They are descriptive and are **not
+confidence intervals for the different pooled-TPS estimand**. Neither the two
+technical repeats nor the 96 requests/864 returns add independent service n.
+The static interval crosses zero; no stable win or equivalence is inferred.
+
+The public [eighteen-row results CSV](../../../benchmarks/amtb/results/csv_finite8_ee8de81.csv)
+retains every service-role observation at original numeric precision: complete
+measured hot wall, visible tokens/TPS, cold initialization, deployment preparation,
+and worst measured batch-delivery upper bound. The cold/deployment ranges and
+largest delivery bounds across the six jobs per role are:
+
+| Role | Cold initialization range/s | Deployment preparation range/s | Worst batch-delivery bound/s |
+|---|---:|---:|---:|
+| OFF48 | 147.138857–158.989575 | 14.059569–14.538762 | 12.878368 |
+| Native STATIC24 | 149.835367–161.065409 | 13.980464–14.524205 | 9.675537 |
+| ON | 148.287627–159.272314 | 13.925341–14.568152 | 9.651862 |
+
+Hot timing includes production preparation/render, enqueue/resume, control and
+generation, required cohort retirement and both TP drains. Warm service, cold
+initialization/compilation, deployment and offline audit/validation/export are
+separate; nested clock sums do not manufacture a complete wall. Delivery bounds
+are client batch observations, not native individual finish latency or p99.
+Ordered Target/request-commit mapping, numeric preemptions and a separate fallback
+count were not emitted and are not inferred from retirement.
+
+The following totals cover both measured repetitions across all six services.
+Both TP replicas agreed; count rank0 once rather than summing ranks. All Target
+forwards include 192 prefills per role, so the totals are not all decode rounds.
+
+| Role | Target forwards including prefill | Logical Query = physical Query |
+|---|---:|---:|
+| OFF48 | 1,732 | 354,358 |
+| Native STATIC24 | 1,402 | 235,740 |
+| ON | 1,402 | 239,254 |
+
+The emitted logical/physical Query totals are equal; internal kernel padding
+was not separately emitted. ON's actual per-request consumed budgets were
+N15×2,476 and N32×3,006, with 96 adjacent request-local 15→32 observations.
+Those observations are not independent samples or an ordered Target ledger.
+The proposal histogram's `1/15=192` entries are isolated prefills, not R1 decode.
+Actual Target R4 versus R8 and different Query work demonstrate why the product
+comparison combines policy, retained reservations/admission and current-width
+execution. All common execution improvements were the same across roles; none
+of the 23.8406% is assigned exclusively to dynamic policy or a single kernel.
+
+<a id="current-source-csv48-confirmation"></a>
+
+## Earlier a877 CSV48 confirmation
 
 Feature commit `a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` completed the
 declared CSV confirmation with prerequisite
@@ -411,7 +580,8 @@ That matrix has no qualified speed comparison. This benchmark-only migration
 admits explicit uniform caps512/1024/1536; the public default remains512 and CSV
 caps are unchanged. [The GSM8K research recipe](amtb_gsm8k_research.md) gives the
 fixed official source, minimal exclusion record, actual commands and retained
-negative outcomes; it does not claim a new public device run.
+negative outcomes. Those local studies do not qualify the current ee8 source;
+its separately planned question-only four-arm validation is still pending.
 Shared mathematical errors remain permissible in the separate task score when
 implementation equality passes; truncation is a distinct lifecycle failure.
 GSM research does not block the qualified bounded CSV scope. BS1 requires its

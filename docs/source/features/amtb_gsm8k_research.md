@@ -1,13 +1,16 @@
 # Natural GSM8K: bounded research reproduction
 
 This is a research recipe, **not qualified GSM8K or BS1 support**. The supported
-CSV result remains in [Adaptive tree budgets](adaptive_tree_budgets.md).
+CSV96 result remains in [Adaptive tree budgets](adaptive_tree_budgets.md#current-source-csv96-confirmation).
 This revision ports only benchmark cap admission and its CPU tests from local
 research source `0bec9274aff54eeb66f164568c3e2d4481cb92d9` (G). That source ran
 the finite8 observations below; it is not a published release reference.
-The public migration has made **zero new model calls**. Earlier CSV measurement
-source `a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` lacks this cap option.
-Separate local BS1 studies below are not device validation of this public port.
+Current public source `ee8de81bbf7ea0e44c54c6b94c31f2d3df8b5a1f` has
+completed its separate CSV96 confirmation; its natural question-only GSM8K
+four-arm validation is still pending. No qualified GSM8K speed comparison is
+reported. Earlier CSV measurement source
+`a87779c0e853c65b9c6e6a1e5fc418d45e73c3ca` lacks this cap option. The G
+and separate local BS1 studies below do not validate the current public source.
 
 ## Fixed official source and question-only DEV16
 
@@ -113,9 +116,9 @@ run_role() {
 run_role OFF
 ```
 
-Inspect completion first. Each retained diagnostic below is a separate explicit
-run, using an already-qualified OFF result. Never continue an automatic
-performance queue after failure; these commands are not a quality-gate bypass.
+Inspect completion first. The matched-performance commands below require an
+already-qualified OFF result. Do not blindly continue a performance queue after
+a failed completion or retirement check; `--reference` is not a quality-gate bypass.
 
 ```bash
 run_role STATIC32 --reference "$WORK/OFF/results.json"
@@ -128,6 +131,32 @@ run_role ON --reference "$WORK/OFF/results.json"
 ```bash
 run_role STATIC15 --reference "$WORK/OFF/results.json"
 ```
+
+A separately frozen **diagnostic** protocol can instead retain all four
+independent roles even when an earlier arm fails EOS or cross-arm equivalence.
+It must predeclare the same16 question-only inputs, cap1536, source/profile and
+four roles; omit `--reference` in every role so a completed OFF output is not a
+precondition for collecting the remaining raw. This does not waive each
+runner's own completion, ownership or drain guards. Use a separate fresh `WORK`
+for this alternative, not the existing matched-performance output directories.
+
+After a child fully exits, check retirement evidence and retention of its raw,
+scores and terminal records. Before the next fresh engine, require native
+retirement and both-TP drain, no remaining owned process/context, and fresh
+idle-device admission through the normal device tooling. A missing cleanup or
+retirement proof, occupied device or transport failure requires resolution;
+it is not permission to continue automatically. These safety conditions differ
+from a task/length/equivalence failure after complete retirement.
+
+For such an explicitly controlled diagnostic, the later calls are `run_role
+STATIC32`, `run_role ON`, and `run_role STATIC15` without references, after the
+checks above. There is no blind `for` loop here. Preserve every raw, score,
+`results.json` or `failure.json` and process exit; do not replace failed inputs
+or resample. Only after all four roles finish, compare complete IDs/text/finish,
+actual source/profile/consumed budgets and drains. Shared mathematical errors
+are scored separately, but length/EOS or implementation mismatches prevent a
+qualified comparative TPS/gain. A diagnostic queue reaching its last child
+is not model qualification or a performance success.
 
 Default without `--run` is zero-input/model dry.
 Each role has one warm16 and two measured16 services:48 returns,16 different
