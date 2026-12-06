@@ -175,6 +175,14 @@ token trajectories, OFF/STATIC15 and OFF/ON on8/16. All questions and raw failur
 remain. Truncation and output divergence block matched TPS; shared math mistakes
 alone do not. No speed gain or single numerical cause is established.
 
-Separate local B BS1 research has completed runs, with ON/OFF full-output
-differences and independent review pending. It remains unqualified and is not
-implemented by this finite8 runner; no BS1 support follows from a CPU profile.
+Separate local BS1 source `1efbfba2c377b35291428c03531fb62ba3c566c5`
+used these same16 questions/cap1536, one warm and one measured pass. Actual R
+was always1. OFF48 and ON each had32/32 natural EOS returns and13/16 completed
+math answers; native32 had30/32 EOS and12/16, with train5305 truncated twice.
+ON consumed prefill15 then32 for every question. Complete outputs differed on
+7/16 questions versus OFF48 and8/16 versus native32, despite exact within-mode
+repeats and completed retirement checks. These are different trajectories,
+so no valid BS1 TPS gain is reported. R1 does not test a load-switch advantage.
+The BS1 profile is not implemented by this public finite8 runner and remains
+outside supported scope. Neither the failures nor this small subset establish
+a result for all GSM8K or isolate a single numerical/state cause.
