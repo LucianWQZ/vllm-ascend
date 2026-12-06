@@ -1231,6 +1231,70 @@ class AscendAttentionBackendImpl(AttentionImpl):
             actual_seq_lengths_kv = attn_metadata.seq_lens_list
         return key, value, block_size, block_table, actual_seq_lengths_kv
 
+    def _draft_swa_live_pages(self, query, key, value, block_table, block_size, attn_metadata, kv_lens):
+        """Gather current Draft SWA pages without materializing a strided pool."""
+        if (
+            _EXTRA_CTX.is_draft_model is not True
+            or _EXTRA_CTX.capturing is not False
+            or self.vllm_config.model_config.enforce_eager is not True
+            or getattr(self.vllm_config.speculative_config, "enforce_eager", False) is not True
+            or self.vllm_config.quant_config is not None
+            or self.sinks is not None
+            or attn_metadata.causal is not False
+            or self.sliding_window is None
+            or self.use_bnsd_kv_cache
+            or self.enable_c8_quant
+            or self.kv_cache_dtype != torch.bfloat16
+            or block_table is None
+            or block_table.ndim != 2
+            or block_table.dtype not in (torch.int32, torch.int64)
+            or query.ndim != 3
+            or key.ndim != 3
+            or key.shape != value.shape
+            or key.stride() != value.stride()
+            or query.dtype != torch.bfloat16
+            or key.dtype != torch.bfloat16
+            or value.dtype != torch.bfloat16
+            or not (query.device == key.device == value.device == block_table.device)
+            or key.shape[1] != block_size
+            or key.shape[2] != self.num_kv_heads * self.head_size
+            or query.shape[1:] != (self.num_heads, self.head_size)
+            or key.stride(2) != 1
+            or key.stride(1) != key.shape[2]
+            or key.stride(0) < key.shape[1] * key.shape[2]
+            or (key.is_contiguous() and value.is_contiguous())
+            or not 0 < block_table.numel() <= key.shape[0]
+        ):
+            return key, value, block_table
+        rows, pages = block_table.shape
+        q_lens = attn_metadata.actual_seq_lengths_q
+        if (
+            not isinstance(q_lens, (list, tuple))
+            or not isinstance(kv_lens, (list, tuple))
+            or len(q_lens) != rows
+            or len(kv_lens) != rows
+            or any(type(length) is not int or length < 1 for length in q_lens)
+            or any(type(length) is not int or not 0 < length <= pages * block_size for length in kv_lens)
+            or q_lens[-1] != query.shape[0]
+            or any(left >= right for left, right in zip(q_lens, q_lens[1:]))
+        ):
+            return key, value, block_table
+        from vllm_ascend.ops.triton.spec_decode.tree.kv_transport import gather_tree_cache_rows
+
+        count = block_table.numel()
+        dense_key = key.new_empty((count, *key.shape[1:]))
+        dense_value = value.new_empty((count, *value.shape[1:]))
+        page_indices = block_table.reshape(-1, 1)
+        gather_tree_cache_rows(key, page_indices, dense_key)
+        gather_tree_cache_rows(value, page_indices, dense_value)
+        dense_table = torch.arange(count, dtype=block_table.dtype, device=block_table.device).view_as(block_table)
+        valid = (block_table >= 0) & (block_table < key.shape[0])
+        # count <= source pages: a negative ID stays negative, and an old
+        # out-of-range ID remains out of range for the smaller dense cache.
+        # In particular, gather's zero-filled invalid slots never become valid.
+        dense_table = torch.where(valid, dense_table, block_table)
+        return dense_key, dense_value, dense_table
+
     def forward_fused_infer_attention(
         self,
         query: torch.Tensor,
@@ -1301,6 +1365,9 @@ class AscendAttentionBackendImpl(AttentionImpl):
         else:
             if not attn_metadata.causal and self.sliding_window is not None:
                 attn_mask, sparse_mode, pre_tokens, next_tokens = self._get_fia_mask_params(attn_metadata, query.device)
+                key, value, block_table = self._draft_swa_live_pages(
+                    query, key, value, block_table, block_size, attn_metadata, actual_seq_lengths_kv
+                )
                 attn_output, _ = torch_npu.npu_fused_infer_attention_score(
                     query=query,
                     key=key,
