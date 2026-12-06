@@ -100,7 +100,7 @@ def load_population(request_path, batch_path, oracle, workload="columnmap", max_
 def identity(llm, role):
     rows = llm.collective_rpc(RPC, timeout=30, kwargs={"synchronize": False})
     require(len(rows) == 2 and {r["rank"] for r in rows} == {0, 1}, "Both TP ranks required")
-    capacity = {"STATIC15": 15, "STATIC32": 32}.get(role, 48)
+    capacity = {"STATIC15": 15, "STATIC24": 24, "STATIC32": 32}.get(role, 48)
     for row in rows:
         require(
             row["physical_capacity"] == capacity and row["native_state_slots"] == capacity + 1,
@@ -626,7 +626,7 @@ def execute(args, entry_start):
         },
         additional_config={
             "tree_spec_config": {
-                "budget": {"STATIC15": 15, "STATIC32": 32}.get(args.role, 48),
+                "budget": {"STATIC15": 15, "STATIC24": 24, "STATIC32": 32}.get(args.role, 48),
                 "candidate_size": 64,
                 "amtb": "ON" if args.role == "ON" else "OFF",
                 "amtb_profile": "finite8_15_32_v1",
@@ -778,7 +778,7 @@ def main(argv=None):
     entry_start = time.perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true")
-    parser.add_argument("--role", choices=("OFF", "ON", "STATIC15", "STATIC32"), default="OFF")
+    parser.add_argument("--role", choices=("OFF", "ON", "STATIC15", "STATIC24", "STATIC32"), default="OFF")
     parser.add_argument("--workload", choices=("columnmap", "gsm8k-natural"), default="columnmap")
     parser.add_argument(
         "--max-tokens",

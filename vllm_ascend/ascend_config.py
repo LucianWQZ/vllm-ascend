@@ -440,8 +440,8 @@ class TreeSpecConfig:
         if self.amtb_profile is not None:
             scheduler = vllm_config.scheduler_config
             cache = vllm_config.cache_config
-            if self.budget not in (15, 32, 48) or (self.amtb == "ON" and self.budget != 48):
-                raise ValueError("The finite8 profile requires native C15/C32/C48, or ON with C48")
+            if self.budget not in (15, 24, 32, 48) or (self.amtb == "ON" and self.budget != 48):
+                raise ValueError("The finite8 profile requires native C15/C24/C32/C48, or ON with C48")
             if (
                 parallel.tensor_parallel_size != 2
                 or parallel.data_parallel_size != 1

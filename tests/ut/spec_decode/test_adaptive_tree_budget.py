@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -551,9 +552,16 @@ class TestActualAdaptivePublication(unittest.TestCase):
         )
         with patch.dict(sys.modules, {"torch": chain.torch}):
             validate(cfg, runtime)
-            cfg.budget = 32
-            with self.assertRaisesRegex(ValueError, "C48"):
+            for capacity in (15, 24, 32, 48):
+                cfg.amtb, cfg.budget = "OFF", capacity
                 validate(cfg, runtime)
+            cfg.budget = 16
+            with self.assertRaisesRegex(ValueError, "C24"):
+                validate(cfg, runtime)
+            for capacity in (15, 24, 32):
+                cfg.amtb, cfg.budget = "ON", capacity
+                with self.assertRaisesRegex(ValueError, "C48"):
+                    validate(cfg, runtime)
             cfg.budget, cfg.amtb_profile = 48, None
             with self.assertRaisesRegex(ValueError, "explicit"):
                 validate(cfg, runtime)
@@ -587,6 +595,65 @@ class TestPublicTokenRendering(unittest.TestCase):
         for value in ({"input_ids": [1]}, [[1]], [], ["input_ids"], [True], [-1]):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "flat list"):
                 self.runner.render(SimpleNamespace(apply_chat_template=Mock(return_value=value)), {"text": "question"})
+
+    def test_static24_uses_true_capacity_and_identity_before_model_creation(self):
+        class StopBeforeModel(Exception):
+            pass
+
+        observed = {}
+
+        def llm(**kwargs):
+            observed.update(kwargs)
+            raise StopBeforeModel
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(
+                model="target",
+                draft="draft",
+                requests="requests.json",
+                batches="batches.json",
+                output=str(Path(directory) / "fresh"),
+                oracles=None,
+                workload="columnmap",
+                max_tokens=512,
+                warmup_cohorts=1,
+                repeats=2,
+                role="STATIC24",
+            )
+            with (
+                patch.dict(sys.modules, {"vllm": SimpleNamespace(LLM=llm, SamplingParams=object)}),
+                patch.object(self.runner, "oracle_module", return_value=object()),
+                patch.object(self.runner, "load_population", return_value=([], [{}], {})),
+                patch.object(self.runner, "digest", return_value="fixture"),
+                self.assertRaises(StopBeforeModel),
+            ):
+                self.runner.execute(args, 0.0)
+        config = observed["additional_config"]["tree_spec_config"]
+        self.assertEqual(config, dict(budget=24, candidate_size=64, amtb="OFF", amtb_profile="finite8_15_32_v1"))
+        self.assertEqual(observed["speculative_config"]["num_speculative_tokens"], 15)
+        self.assertEqual(observed["tensor_parallel_size"], 2)
+        rows = [
+            dict(
+                rank=rank,
+                physical_capacity=24,
+                native_state_slots=25,
+                amtb="OFF",
+                profile="finite8_15_32_v1",
+                H=15,
+                pool=64,
+                child_topk=64,
+                eager=True,
+                target_graphs=0,
+                tree_graphs=0,
+                failed=False,
+            )
+            for rank in (0, 1)
+        ]
+        engine = SimpleNamespace(collective_rpc=lambda *args, **kwargs: rows)
+        self.assertEqual(self.runner.identity(engine, "STATIC24"), rows)
+        rows[1]["physical_capacity"] = 32
+        with self.assertRaisesRegex(ValueError, "geometry"):
+            self.runner.identity(engine, "STATIC24")
 
     def ownership(self):
         external = [f"request-with-hyphens-{i}" for i in range(8)]
