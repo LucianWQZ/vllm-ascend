@@ -251,13 +251,43 @@ def make_population(cohorts, seed, layout_seed, *, frozen_layout=None):
     return requests, batches, oracles, counts
 
 
+def validate_service_size(size, cohorts):
+    require(
+        size is None or (type(size) is int and size > 0 and cohorts % size == 0),
+        "--cohorts-per-service must be a positive integer dividing the cohort count",
+    )
+
+
+def service_payloads(requests, batches, oracles, size):
+    validate_service_size(size, len(batches))
+    require(size is not None, "A service size is required for slicing")
+    ordered_groups = [group for batch in batches for group in batch["groups"]]
+    require(
+        len(ordered_groups) == len(set(ordered_groups))
+        and ordered_groups == [row["group"] for row in requests] == [row["group"] for row in oracles],
+        "Services require exact ordered request/batch/Oracle ownership",
+    )
+    payloads = {}
+    for index, start in enumerate(range(0, len(batches), size)):
+        selected_batches = batches[start : start + size]
+        groups = {group for batch in selected_batches for group in batch["groups"]}
+        selected = {
+            "requests.json": [row for row in requests if row["group"] in groups],
+            "batches.json": selected_batches,
+            "oracles.json": [row for row in oracles if row["group"] in groups],
+        }
+        payloads.update({f"S{index:02d}/{name}": encoded(rows) for name, rows in selected.items()})
+    return payloads
+
+
 def write_population(args):
     frozen = None
     if args.mode == "reproduce-v36-held48":
         frozen = json.loads(Path(args.layout or Path(__file__).with_name("v36_held48_layout.json")).read_text())
-    requests, batches, oracles, counts = make_population(
-        6 if frozen else args.cohorts, args.seed, args.layout_seed, frozen_layout=frozen
-    )
+    cohorts = 6 if frozen else args.cohorts
+    service_size = getattr(args, "cohorts_per_service", None)
+    validate_service_size(service_size, cohorts)
+    requests, batches, oracles, counts = make_population(cohorts, args.seed, args.layout_seed, frozen_layout=frozen)
     payloads = {"requests.json": encoded(requests), "batches.json": encoded(batches), "oracles.json": encoded(oracles)}
     meta = dict(
         schema="public-columnmap-finite8-data-v1",
@@ -287,10 +317,15 @@ def write_population(args):
         files={name: hashlib.sha256(value).hexdigest() for name, value in payloads.items()},
     )
     payloads["metadata.json"] = encoded(meta)
+    if service_size is not None:
+        payloads.update(service_payloads(requests, batches, oracles, service_size))
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
     for name, value in payloads.items():
-        with (out / name).open("xb") as f:
+        target = out / name
+        if target.parent != out:
+            target.parent.mkdir(exist_ok=True)
+        with target.open("xb") as f:
             f.write(value)
     return dict(
         output=str(out),
@@ -426,6 +461,65 @@ class SelfCheck(unittest.TestCase):
         self.assertTrue(meta["historical_held_now_public"])
         self.assertFalse(meta["fresh_HELD_claim"])
 
+    def test_service_slices_reassemble_all_bytes_without_another_draw(self):
+        def capture(mode, size):
+            buffers, original_open = {}, Path.open
+
+            class Buffer(io.BytesIO):
+                def __init__(self, name):
+                    super().__init__()
+                    self.name = name
+
+                def __exit__(self, *args):
+                    buffers[self.name] = self.getvalue()
+                    self.close()
+
+            def opened(path, mode="r", *args, **kwargs):
+                return Buffer(path.as_posix()) if mode == "xb" else original_open(path, mode, *args, **kwargs)
+
+            args = argparse.Namespace(
+                mode=mode,
+                layout=None,
+                cohorts=6,
+                seed=41,
+                layout_seed=5001,
+                output="UNCREATED_SERVICE_FIXTURE",
+                cohorts_per_service=size,
+            )
+            with (
+                patch.object(Path, "mkdir"),
+                patch.object(Path, "open", opened),
+                patch.object(sys.modules[__name__], "make_population", wraps=make_population) as draw,
+            ):
+                write_population(args)
+            self.assertEqual(draw.call_count, 1)
+            return {str(Path(name).relative_to(args.output)): value for name, value in buffers.items()}
+
+        for mode in ("new-seeds", "reproduce-v36-held48"):
+            original, split = capture(mode, None), capture(mode, 2)
+            self.assertEqual(original, {name: split[name] for name in original})
+            self.assertEqual(len(split), 13)
+            for name in ("requests.json", "batches.json", "oracles.json"):
+                merged = [row for index in range(3) for row in json.loads(split[f"S{index:02d}/{name}"])]
+                self.assertEqual(encoded(merged), original[name])
+
+    def test_service_slices_reject_bad_sizes_and_ownership(self):
+        requests, batches, oracles, _ = make_population(6, 41, 5001)
+        for size in (0, -1, True, 2.0, "2", 4, 7):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                service_payloads(requests, batches, oracles, size)
+        for bad in (oracles[:-1], list(reversed(oracles)), [oracles[0]] + oracles[1:-1] + [oracles[0]]):
+            with self.assertRaisesRegex(ValueError, "ownership"):
+                service_payloads(requests, batches, bad, 2)
+
+    def test_invalid_service_size_fails_before_draw_or_output(self):
+        with (
+            patch.object(sys.modules[__name__], "make_population", side_effect=AssertionError("Unexpected draw")),
+            patch.object(Path, "mkdir", side_effect=AssertionError("Unexpected output")),
+            self.assertRaises(ValueError),
+        ):
+            main(["--generate", "--cohorts", "6", "--cohorts-per-service", "4", "--output", "UNCREATED"])
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -435,10 +529,12 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=12345)
     parser.add_argument("--layout-seed", type=int, default=67890)
     parser.add_argument("--cohorts", type=int, default=3)
+    parser.add_argument("--cohorts-per-service", type=int, help="Also write ordered S00... slices; must divide cohorts")
     parser.add_argument("--mode", choices=("new-seeds", "reproduce-v36-held48"), default="new-seeds")
     parser.add_argument("--layout", type=Path, help="Explicit historical layout JSON; used only in reproduction mode")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    validate_service_size(args.cohorts_per_service, 6 if args.mode == "reproduce-v36-held48" else args.cohorts)
     if args.self_test:
         result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.loadTestsFromTestCase(SelfCheck))
         return 0 if result.wasSuccessful() else 1

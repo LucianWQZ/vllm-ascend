@@ -136,7 +136,9 @@ The explicit 48-request layout reconstructs every old prompt, tokenizer input,
 and dual reference conversion exactly in the CPU identity audit. New seed mode
 is a same-family retest, not a reconstruction of those 48 requests. No answers
 are fed to the model. Use the same runner with role `OFF`, `ON`, `STATIC15`, or
-`STATIC32`; actual device qualification of this new port is pending. Current
+`STATIC32`. Bounded public OFF-to-ON-to-OFF smoke passed using fresh engines;
+the four-arm calibration is in progress, and independent confirmation remains
+pending. No unfinished confirmation gain is claimed. Current
 runner status is printed on default invocation; it must not be mistaken for a
 successful model measurement. Model and draft paths are explicit user arguments.
 
@@ -161,6 +163,51 @@ with the same files and warmup count. Balance role order in complete repeated
 runs. `--reference` checks full output IDs, text, and finish against a completed
 matched-input role. It is not an answer shortcut. Historical inputs are now
 regression data, not a new independent confirmation population.
+
+### Separate independently loaded services
+
+Use `--cohorts-per-service 2` to slice one complete six-cohort draw into three
+ordered 16-request services. The option must be a positive integer dividing
+the cohort count. It adds `S00`, `S01`, and `S02`, each with its own
+`requests.json`, `batches.json`, and `oracles.json`. Every prompt, group, seed,
+cap, Oracle, and batch ID is retained without renaming or another RNG draw.
+Concatenating the slices reproduces the three full root files exactly. The
+root files and `metadata.json` are identical with and without this option for
+the same generator revision. Its existing generator self-hash still identifies
+the actual revision. Without the option, output behavior is unchanged.
+
+The planned confirmation recipe is public; generating it alone does not
+establish freshness or device qualification. Do not redraw a frozen population.
+The commands show both available static baselines. For a three-arm confirmation,
+run only the static role selected and frozen by prior calibration, not both:
+
+```bash
+python benchmarks/amtb/generate_columnmap.py --generate --cohorts 6 --seed 202612060100 --layout-seed 202612060200 --cohorts-per-service 2 --output ./columnmap_confirmation
+python benchmarks/amtb/run_columnmap.py --role OFF --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --output ./s00_off --run
+python benchmarks/amtb/run_columnmap.py --role STATIC15 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static15 --run
+python benchmarks/amtb/run_columnmap.py --role ON --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_on --run
+python benchmarks/amtb/run_columnmap.py --role STATIC32 --model ./target --draft ./draft --requests ./columnmap_confirmation/S00/requests.json --batches ./columnmap_confirmation/S00/batches.json --warmup-cohorts 2 --repeats 2 --reference ./s00_off/results.json --output ./s00_static32 --run
+```
+
+Select two idle authorized chips as in the smoke example. Every command starts
+a fresh engine. Repeat the selected three commands for `S01` and `S02`, with
+fresh output names and these balanced role orders. Here `STATIC` means the
+predeclared `STATIC15` or `STATIC32` role, not a new runner option:
+
+| Service | Role order | Reference for subsequent roles |
+|---|---|---|
+| S00 | OFF, STATIC, ON | completed S00 OFF result |
+| S01 | STATIC, ON, OFF | completed S01 STATIC result |
+| S02 | ON, OFF, STATIC | completed S02 ON result |
+
+Omit `--reference` for each service's first role; point the remaining commands
+at that service's first completed result. Never reference another population.
+Each engine warms on its two cohorts, then measures two technical repetitions
+of those same 16 requests. They are three independently loaded service groups,
+not six independent measured repetitions or new tasks from warmup. Three groups
+give limited interval evidence. The same slicing option works in historical
+reproduction mode, where the effective cohort count is six; those inputs remain
+public historical regression data, never a new independent population.
 
 The primary current-run metric is the complete hot finite-service wall after
 warmup: request preparation, enqueue/resume, all generation, each cohort's
