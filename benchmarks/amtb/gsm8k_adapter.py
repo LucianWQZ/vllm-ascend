@@ -19,6 +19,10 @@ import regex as re
 COMMIT = "3101c7d5072418e28b9008a6636bde82a006892c"
 TRAIN_SHA = "17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465"
 MAX_TOKEN_CAPS = (512, 1024, 1536)
+GSM8K_TEMPLATES = ("question-only", "concise-final-v1")
+CONCISE_FINAL_INSTRUCTION = (
+    "Solve the problem with a brief calculation. End with exactly one final line of the form #### <number>.\n\n"
+)
 NUMBER = r"[-+]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
 
 
@@ -29,6 +33,26 @@ def require(value, message):
 
 def sha(text):
     return hashlib.sha256(text.encode("utf8")).hexdigest()
+
+
+def format_question(question, template="question-only"):
+    require(type(template) is str and template in GSM8K_TEMPLATES, "Unknown GSM8K prompt template")
+    require(type(question) is str and question.strip(), "Original question required")
+    return question if template == "question-only" else CONCISE_FINAL_INSTRUCTION + question
+
+
+def model_prompt(request):
+    """Keep official question identity separate from the exact model user content."""
+    question, template = request["text"], request.get("prompt_template", "question-only")
+    prompt = format_question(question, template)
+    require(sha(question) == request["question_sha256"], "Original question hash differs")
+    require(request.get("question_only", True) is (template == "question-only"), "Question-only marker differs")
+    require(
+        template == "question-only" or "model_prompt_sha256" in request,
+        "Research template requires a separate model prompt hash",
+    )
+    require(request.get("model_prompt_sha256", sha(prompt)) == sha(prompt), "Model prompt hash differs")
+    return prompt
 
 
 def numeric(text):
@@ -124,8 +148,9 @@ def uniform_sampling_cap(requests):
     return caps.pop()
 
 
-def select_train16(rows, seed, excluded_indices=(), max_tokens=512):
+def select_train16(rows, seed, excluded_indices=(), max_tokens=512, gsm_template="question-only"):
     require(type(max_tokens) is int and max_tokens in MAX_TOKEN_CAPS, "GSM8K cap must be512/1024/1536")
+    require(gsm_template in GSM8K_TEMPLATES, "Unknown GSM8K prompt template")
     require(type(seed) is int and seed >= 0, "Explicit nonnegative seed required")
     excluded = set(excluded_indices)
     require(all(type(i) is int and 0 <= i < len(rows) for i in excluded), "Unknown excluded source ID")
@@ -149,6 +174,12 @@ def select_train16(rows, seed, excluded_indices=(), max_tokens=512):
                 "sampling": {"temperature": 0, "max_tokens": max_tokens},
             }
         )
+        if gsm_template != "question-only":
+            requests[-1].update(
+                question_only=False,
+                prompt_template=gsm_template,
+                model_prompt_sha256=sha(format_question(question, gsm_template)),
+            )
         oracles.append(
             {
                 "group": group,
@@ -167,6 +198,9 @@ def select_train16(rows, seed, excluded_indices=(), max_tokens=512):
 def tokenizer_admission(requests, tokenizer_json, chat_template):
     """Optional CPU codec check; imports no inference framework or device SDK."""
     cap = uniform_sampling_cap(requests)
+    templates = {request.get("prompt_template", "question-only") for request in requests}
+    require(len(templates) == 1, "Whole GSM8K population must use one prompt template")
+    template_id = templates.pop()
     import jinja2
     import tokenizers
     from jinja2.sandbox import ImmutableSandboxedEnvironment
@@ -183,7 +217,9 @@ def tokenizer_admission(requests, tokenizer_json, chat_template):
     records = []
     for request in requests:
         rendered = template.render(
-            messages=[{"role": "user", "content": request["text"]}], add_generation_prompt=True, enable_thinking=False
+            messages=[{"role": "user", "content": model_prompt(request)}],
+            add_generation_prompt=True,
+            enable_thinking=False,
         )
         ids = tokenizer.encode(rendered, add_special_tokens=False).ids
         records.append(
@@ -208,7 +244,9 @@ def tokenizer_admission(requests, tokenizer_json, chat_template):
         "chat_template_sha256": hashlib.sha256(template_path.read_bytes()).hexdigest(),
         "tokenizers_version": tokenizers.__version__,
         "jinja2_version": jinja2.__version__,
-        "messages": "one unchanged question-only user message",
+        "messages": "one unchanged question-only user message"
+        if template_id == "question-only"
+        else "one verbatim question with a fixed zero-shot format instruction",
         "enable_thinking": False,
         "add_generation_prompt": True,
         "add_special_tokens": False,
@@ -227,7 +265,7 @@ def prepare(args):
     require(len(rows) == 7473, "Complete official train source required")
     excluded, exclusion_sha = load_exclusions(args.exclude_official_ids)
     eligible = [i for i in range(len(rows)) if i not in set(excluded)]
-    requests, batches, oracles, indices = select_train16(rows, args.seed, excluded, args.max_tokens)
+    requests, batches, oracles, indices = select_train16(rows, args.seed, excluded, args.max_tokens, args.gsm_template)
     payloads = {"requests.json": requests, "batches.json": batches, "oracles.json": oracles}
     require(bool(args.tokenizer_json) == bool(args.chat_template), "Pass both CPU codec files or neither")
     admission = None
@@ -261,7 +299,7 @@ def prepare(args):
         "source_indices_zero_based": indices,
         "distinct_questions": 16,
         "cohorts": 2,
-        "question_only_prompt": True,
+        "question_only_prompt": args.gsm_template == "question-only",
         "references_sent_to_model": False,
         "length_or_answer_filtering": False,
         "resampling": False,
@@ -269,6 +307,11 @@ def prepare(args):
         "model_calls": 0,
         "files": {k: hashlib.sha256(v).hexdigest() for k, v in encoded.items()},
     }
+    if args.gsm_template != "question-only":
+        metadata.update(
+            prompt_template=args.gsm_template,
+            prompt_instruction_sha256=sha(CONCISE_FINAL_INSTRUCTION),
+        )
     encoded["metadata.json"] = (json.dumps(metadata, indent=2) + "\n").encode()
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
@@ -336,6 +379,7 @@ def main(argv=None):
     parser.add_argument("--train", type=Path)
     parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--max-tokens", type=int, choices=MAX_TOKEN_CAPS, default=512)
+    parser.add_argument("--gsm-template", choices=GSM8K_TEMPLATES, default="question-only")
     parser.add_argument("--exclude-official-ids", type=Path)
     parser.add_argument("--tokenizer-json", type=Path)
     parser.add_argument("--chat-template", type=Path)

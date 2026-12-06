@@ -17,6 +17,7 @@ from pathlib import Path
 RPC = "tree_speculation_status"
 STATE_KEYS = ("worker_resident_slots", "pending_count_copies", "pending_draft_tokens")
 GSM8K_MAX_TOKEN_CAPS = (512, 1024, 1536)
+GSM8K_TEMPLATES = ("question-only", "concise-final-v1")
 
 
 def require(value, message):
@@ -39,7 +40,9 @@ def oracle_module(filename="generate_columnmap.py"):
     return module
 
 
-def load_population(request_path, batch_path, oracle, workload="columnmap", max_tokens=512):
+def load_population(
+    request_path, batch_path, oracle, workload="columnmap", max_tokens=512, gsm_template="question-only"
+):
     rows, batches = read(request_path), read(batch_path)
     require(type(rows) is list and rows and type(batches) is list and batches, "Nonempty input lists required")
     require(len({r["group"] for r in rows}) == len(rows), "Unique public groups required")
@@ -51,11 +54,13 @@ def load_population(request_path, batch_path, oracle, workload="columnmap", max_
     )
     require(ordered == [r["group"] for r in rows], "Batch order must cover every request exactly once")
     if workload == "gsm8k-natural":
+        adapter = oracle_module("gsm8k_adapter.py")
+        require(gsm_template in GSM8K_TEMPLATES, "Unknown GSM8K prompt template")
         require(
             type(max_tokens) is int and max_tokens in GSM8K_MAX_TOKEN_CAPS,
             "GSM8K cap must be512/1024/1536",
         )
-        cap = oracle_module("gsm8k_adapter.py").uniform_sampling_cap(rows)
+        cap = adapter.uniform_sampling_cap(rows)
         require(cap == max_tokens, "Explicit GSM8K cap must match the whole population")
         require(len({r["source_split"] for r in rows}) == 1, "Do not mix official GSM8K splits")
         require(len({(r["source_split"], r["source_index"]) for r in rows}) == len(rows), "Duplicate official GSM8K ID")
@@ -73,12 +78,14 @@ def load_population(request_path, batch_path, oracle, workload="columnmap", max_
                 "Unchanged question-only text and question hash required",
             )
             require(
-                row.get("question_only", True) is True
+                row.get("question_only", True) is (gsm_template == "question-only")
                 and not any(
                     k in row for k in ("answer", "reference", "rationale", "oracle", "official_answer_host_only")
                 ),
                 "References must remain outside model request records",
             )
+            require(row.get("prompt_template", "question-only") == gsm_template, "Explicit GSM8K template differs")
+            adapter.model_prompt(row)
         return rows, batches, bygroup
     for b in batches:
         require(
@@ -236,8 +243,11 @@ def counter_delta(before, after):
 
 
 def render(tokenizer, row):
+    content = row["text"]
+    if "question_sha256" in row and row.get("prompt_template", "question-only") != "question-only":
+        content = oracle_module("gsm8k_adapter.py").model_prompt(row)
     token_ids = tokenizer.apply_chat_template(
-        [{"role": "user", "content": row["text"]}],
+        [{"role": "user", "content": content}],
         tokenize=True,
         return_dict=False,
         add_generation_prompt=True,
@@ -591,12 +601,16 @@ def execute(args, entry_start):
     require(not out.exists(), "Fresh output directory required")
     require(not args.oracles or args.workload == "gsm8k-natural", "--oracles is only for offline GSM8K scoring")
     require(args.workload != "gsm8k-natural" or args.oracles, "--oracles path required for offline GSM8K scoring")
+    gsm_template = getattr(args, "gsm_template", "question-only")
+    require(args.workload == "gsm8k-natural" or gsm_template == "question-only", "GSM8K template is GSM8K-only")
     require(
         args.workload == "gsm8k-natural" or args.max_tokens == 512,
         "--max-tokens is GSM8K-only; CSV keeps its declared per-row caps",
     )
     oracle = oracle_module() if args.workload == "columnmap" else None
-    rows, batches, bygroup = load_population(args.requests, args.batches, oracle, args.workload, args.max_tokens)
+    rows, batches, bygroup = load_population(
+        args.requests, args.batches, oracle, args.workload, args.max_tokens, gsm_template
+    )
     input_identity = {str(Path(p).name): digest(p) for p in (args.requests, args.batches)}
     require(1 <= args.warmup_cohorts <= len(batches) and args.repeats >= 1, "Complete warmup/repeat count required")
     # Integration review must confirm these real TreeSpecConfig keys first.
@@ -780,6 +794,7 @@ def main(argv=None):
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--role", choices=("OFF", "ON", "STATIC15", "STATIC24", "STATIC32"), default="OFF")
     parser.add_argument("--workload", choices=("columnmap", "gsm8k-natural"), default="columnmap")
+    parser.add_argument("--gsm-template", choices=GSM8K_TEMPLATES, default="question-only")
     parser.add_argument(
         "--max-tokens",
         type=int,
