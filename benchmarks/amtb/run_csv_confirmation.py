@@ -8,6 +8,7 @@ import ast
 import contextlib
 import io
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,70 @@ COHORTS = 6
 COHORTS_PER_SERVICE = 2
 TECHNICAL_REPEATS = 2
 ROLE_ORDERS = (("OFF", "ON", "STATIC15"), ("ON", "STATIC15", "OFF"), ("STATIC15", "OFF", "ON"))
+
+
+def gains(rows):
+    return {
+        role: rows["ON"]["throughput_tokens_s"] / rows[role]["throughput_tokens_s"] - 1 for role in ("OFF", "STATIC15")
+    }
+
+
+def summarize_output(output):
+    """Accounting of producer-qualified results, not a raw-result safety reader."""
+    totals = {role: dict(complete_hot_service_wall_s=0.0, visible_tokens=0) for role in ROLE_ORDERS[0]}
+    services, source = [], None
+    for index, order in enumerate(ROLE_ORDERS):
+        name, rows, inputs = f"S{index:02d}", {}, None
+        for role in order:
+            result = json.loads((Path(output) / f"{name}_{role.lower()}" / "results.json").read_text())
+            if not all(result.get(k) is True for k in ("passed", "all_quality_before_cost_comparison")) or (
+                result["role"],
+                result["workload"],
+                result["distinct_requests"],
+                result["technical_repeats"],
+            ) != (role, "columnmap", 16, TECHNICAL_REPEATS):
+                raise ValueError("Complete producer-qualified CSV role required")
+            current = result["loaded_source_identity"]
+            if not current or (source is not None and source != current):
+                raise ValueError("Missing or different recorded source identity")
+            source = current
+            summary = result["summary"]
+            wall, tokens = summary["complete_hot_service_wall_s"], summary["visible_tokens"]
+            if not (
+                type(wall) in (int, float) and math.isfinite(wall) and wall > 0 and type(tokens) is int and tokens > 0
+            ):
+                raise ValueError("Finite positive complete hot wall and integer visible tokens required")
+            if not result["inputs"] or (
+                rows and (inputs != result["inputs"] or tokens != next(iter(rows.values()))["visible_tokens"])
+            ):
+                raise ValueError("Matched role input identity or visible tokens differ")
+            inputs = result["inputs"]
+            rows[role] = dict(
+                complete_hot_service_wall_s=wall, visible_tokens=tokens, throughput_tokens_s=tokens / wall
+            )
+            totals[role]["complete_hot_service_wall_s"] += wall
+            totals[role]["visible_tokens"] += tokens
+        services.append(dict(service=name, inputs=inputs, roles=rows, ON_TPS_gain=gains(rows)))
+    for row in totals.values():
+        if not math.isfinite(row["complete_hot_service_wall_s"]):
+            raise ValueError("Pooled complete hot wall must remain finite")
+        row["throughput_tokens_s"] = row["visible_tokens"] / row["complete_hot_service_wall_s"]
+    return dict(
+        status="ACCOUNTING_ONLY",
+        loaded_source_identity=source,
+        pooled=totals,
+        pooled_ON_TPS_gain=gains(totals),
+        services=services,
+        independent_service_groups=3,
+        technical_repeats_per_service=TECHNICAL_REPEATS,
+        distinct_requests=48,
+        all_return_instances=432,
+        primary_metric="visible_tokens_per_complete_hot_service_second",
+        cost_boundary="complete measured hot services; warmup, cold and deployment preparation excluded",
+        qualification="producer flags assumed; no raw, Oracle or retirement requalification",
+        inference="n=3 matched services; technical repeats are not independent; no automatic CI or verdict",
+        independent_comparison="REQUIRED",
+    )
 
 
 def commands(args):
@@ -89,10 +154,62 @@ def execute(args):
     (root / "commands.json").write_text(json.dumps(plan, indent=2) + "\n")
     for argv in plan:
         subprocess.run(argv, check=True)
-    return {"status": "CHILD_PROCESSES_COMPLETED", "model_jobs": len(plan) - 1, "independent_comparison": "REQUIRED"}
+    result = summarize_output(root)
+    (root / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    return result
 
 
 class SelfCheck(unittest.TestCase):
+    def test_accounting_and_missing_failed_mixed_role_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index, order in enumerate(ROLE_ORDERS):
+                for role in order:
+                    output = root / f"S{index:02d}_{role.lower()}"
+                    output.mkdir()
+                    row = dict(
+                        passed=True,
+                        all_quality_before_cost_comparison=True,
+                        role=role,
+                        workload="columnmap",
+                        distinct_requests=16,
+                        technical_repeats=2,
+                        inputs={"population": index},
+                        loaded_source_identity={"fixture": "recorded source"},
+                        summary=dict(
+                            complete_hot_service_wall_s={"OFF": 4.0, "ON": 3.0, "STATIC15": 2.0}[role] + index,
+                            visible_tokens=100 + 10 * index,
+                        ),
+                    )
+                    (output / "results.json").write_text(json.dumps(row))
+            with (
+                patch.object(subprocess, "run", side_effect=AssertionError("Offline; no children")),
+                patch.object(Path, "write_text", side_effect=AssertionError("Read-only summary")),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+            ):
+                self.assertEqual(main(["--summarize", "--output", str(root)]), 0)
+            summary = json.loads(stdout.getvalue())
+            self.assertEqual(summary["status"], "ACCOUNTING_ONLY")
+            self.assertEqual(summary["pooled"]["OFF"]["visible_tokens"], 330)
+            self.assertEqual(summary["pooled"]["OFF"]["complete_hot_service_wall_s"], 15)
+            self.assertEqual(summary["pooled"]["OFF"]["throughput_tokens_s"], 22)
+            self.assertEqual(summary["pooled_ON_TPS_gain"]["OFF"], 0.25)
+            self.assertEqual(summary["independent_service_groups"], 3)
+            self.assertNotIn("passed", summary)
+            path = root / "S00_on/results.json"
+            original = path.read_text()
+            for key, value in (("passed", False), ("role", "OFF")):
+                with self.subTest(key=key):
+                    row = json.loads(original)
+                    row[key] = value
+                    path.write_text(json.dumps(row))
+                    with self.assertRaises(ValueError):
+                        summarize_output(root)
+                    path.write_text(original)
+            path.rename(path.with_suffix(".missing"))
+            with self.assertRaises(FileNotFoundError):
+                summarize_output(root)
+
     def test_default_only_prints_plan(self):
         with (
             patch.object(Path, "mkdir", side_effect=AssertionError("No output writes")),
@@ -150,7 +267,10 @@ class SelfCheck(unittest.TestCase):
     def test_one_draw_and_nine_sequential_fresh_children(self):
         with tempfile.TemporaryDirectory() as directory:
             args = argparse.Namespace(model="target", draft="draft", output=str(Path(directory) / "fresh"))
-            with patch.object(subprocess, "run") as child:
+            with (
+                patch.object(subprocess, "run") as child,
+                patch.dict(execute.__globals__, summarize_output=lambda _: {}),
+            ):
                 execute(args)
             actual = [call.args[0] for call in child.call_args_list]
             self.assertEqual(actual, commands(args))
@@ -183,6 +303,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--run", action="store_true")
+    mode.add_argument(
+        "--summarize", action="store_true", help="Account existing nine results under --output; no models"
+    )
     mode.add_argument("--self-test", action="store_true")
     for name in ("model", "draft", "output"):
         parser.add_argument("--" + name)
@@ -190,7 +313,12 @@ def main(argv=None):
     if args.self_test:
         result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(SelfCheck))
         return 0 if result.wasSuccessful() else 1
-    result = execute(args) if args.run else {"status": "DRY_RUN_NOT_EXECUTED", "commands": commands(args)}
+    if args.summarize:
+        if not args.output:
+            parser.error("--summarize requires --output")
+        result = summarize_output(args.output)
+    else:
+        result = execute(args) if args.run else {"status": "DRY_RUN_NOT_EXECUTED", "commands": commands(args)}
     print(json.dumps(result, sort_keys=True))
     return 0
 
