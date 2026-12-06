@@ -313,7 +313,9 @@ def _validate_inputs(ids, values, slots, layout, budget):
         raise ValueError("AMTB requires an H15/Pool64 proposal with 1..8 requests")
     rows = ids.shape[0]
     capacity = layout.tokens.shape[1]
-    if budget not in (15, 32, 48) or capacity not in (15, 32, 48) or budget > capacity:
+    if (budget, capacity) != (24, 24) and (
+        budget not in (15, 32, 48) or capacity not in (15, 32, 48) or budget > capacity
+    ):
         raise ValueError("Unsupported logical budget or tree storage capacity")
     if ids.dtype not in (torch.int32, torch.int64) or not ids.is_contiguous():
         raise ValueError("Candidate IDs must be contiguous integers")

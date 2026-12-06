@@ -379,6 +379,59 @@ def _production_chain(mode="ON"):
 
 
 class TestActualAdaptivePublication(unittest.TestCase):
+    def native_layout(self, rows, capacity):
+        return SimpleNamespace(
+            tokens=_MetadataTensor((rows, capacity), "int64"),
+            depths=_MetadataTensor((rows, capacity), "int32"),
+            parents=_MetadataTensor((rows, capacity), "int32"),
+            num_nodes=_MetadataTensor((rows,), "int32"),
+            visibility=_MetadataTensor((rows, capacity, capacity), "bool"),
+            first_child=_MetadataTensor((rows, capacity + 1), "int32"),
+            next_sibling=_MetadataTensor((rows, capacity + 1), "int32"),
+        )
+
+    def test_native24_and_legacy_capacities_reach_actual_builder_kernel(self):
+        for rows in (1, 4, 8):
+            for capacity in (15, 24, 32, 48):
+                with self.subTest(rows=rows, capacity=capacity):
+                    chain = _production_chain("OFF")
+                    builder = chain.speculator.tree_builder
+                    builder.common_top64 = True
+                    layout = self.native_layout(rows, capacity)
+                    with patch.dict(sys.modules, chain.modules):
+                        result = builder.build(
+                            _MetadataTensor((rows, 15, 64), "int64"),
+                            _MetadataTensor((rows, 15, 64)),
+                            _MetadataTensor((rows, 15, 256)),
+                            _MetadataTensor((rows,), "int64"),
+                            layout,
+                        )
+                    self.assertIs(result, layout)
+                    self.assertIsNone(builder.adaptive_budget)
+                    self.assertEqual(len(chain.kernel.calls), 1)
+                    grid, arguments, _ = chain.kernel.calls[0]
+                    self.assertEqual(grid, (rows,))
+                    self.assertEqual(arguments[10], capacity)  # selection_budget
+                    self.assertEqual(arguments[18], capacity)  # physical storage
+                    self.assertFalse(arguments[20])  # No logical-to-physical padding.
+
+    def test_on24_in_c48_is_rejected_before_kernel_or_publication(self):
+        chain = _production_chain("ON")
+        controller = chain.speculator.adaptive_budget
+        controller.active = _BUDGET.BudgetDecision(1, 1, ("tail",), (0,), 24)
+        layout = self.native_layout(1, 48)
+        with patch.dict(sys.modules, chain.modules), self.assertRaisesRegex(ValueError, "Unsupported logical"):
+            chain.speculator.tree_builder.build(
+                _MetadataTensor((1, 15, 64), "int64"),
+                _MetadataTensor((1, 15, 64)),
+                _MetadataTensor((1, 15, 256)),
+                _MetadataTensor((1,), "int64"),
+                layout,
+            )
+        self.assertEqual(chain.kernel.calls, [])
+        self.assertFalse(controller.built)
+        self.assertEqual(chain.handler._pending_counts, {})
+
     def step(self, chain, residents, *, prefill=False, skipped=False):
         chain.states.req_id_to_index = dict(residents)
         current = batch(residents, prefill=prefill)

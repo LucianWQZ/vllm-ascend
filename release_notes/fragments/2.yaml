@@ -2,3 +2,5 @@ pr: 2
 entries:
   - category: feature
     text: Added default-off experimental adaptive draft-tree budgets for isolated finite batches, with public CSV reproduction and a separate GSM8K research adapter.
+  - category: bugfix
+    text: Fixed the registered native 24-node reference's tree-builder admission without enabling a 24-node adaptive policy.
