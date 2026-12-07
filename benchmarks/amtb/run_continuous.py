@@ -170,14 +170,22 @@ def run_service(
                     "scheduled_arrival_s": scheduled,
                     "client_live_at_enqueue": sorted(live),
                 }
+                common.require(
+                    time.perf_counter() - start <= timeout_s,
+                    "Service timed out; preserve all outstanding requests",
+                )
                 service["requests"].append(record)
                 # Rendering and native input processing are inside the service clock.
                 prompt = {"prompt_token_ids": common.render(tokenizer, row)}
                 record["rendered_input_ids"] = prompt["prompt_token_ids"]
                 params = sampling_class(temperature=0, max_tokens=row["sampling"]["max_tokens"])
+                enqueue_started = time.perf_counter() - start
+                if enqueue_started > timeout_s:
+                    service["requests"].pop()
+                    raise ValueError("Service timed out; preserve all outstanding requests")
                 if window is not None:
                     # Injection is decided at add_request call start, never after a slow render.
-                    record["enqueue_started_s"] = time.perf_counter() - start
+                    record["enqueue_started_s"] = enqueue_started
                     if record["enqueue_started_s"] >= injection_window:
                         service["requests"].pop()  # Rendered work was never accepted by the engine.
                         close_window(record["enqueue_started_s"])

@@ -242,6 +242,57 @@ class ContinuousReplayTests(unittest.TestCase):
         self.assertEqual(["short3"], sink[0]["not_submitted_groups"])
         self.assertIn("complete_hot_wall_s", sink[0])
 
+    def test_open_admission_timeout_preserves_accepted_and_uninjected_requests(self):
+        for stall in ("add_request", "render"):
+            with self.subTest(stall=stall):
+                clock = ReplayClock()
+                engine, llm, rows = self.service()
+                add_request, rendered, sink = engine.add_request, [], []
+
+                def render(_tokenizer, row, clock=clock, stall=stall, rendered=rendered):
+                    rendered.append(row["group"])
+                    if stall == "render" and row["group"] == "short1":
+                        clock.sleep(1.1)
+                    return [row["duration"]]
+
+                def add(*args, clock=clock, stall=stall, add_request=add_request):
+                    request_id = add_request(*args)
+                    if stall == "add_request":
+                        clock.sleep(1.1)
+                    return request_id
+
+                with (
+                    self.patches(),
+                    patch.object(common, "render", side_effect=render),
+                    patch.object(common, "retire") as retirement,
+                    patch.object(engine, "add_request", side_effect=add),
+                    patch.object(replay.time, "perf_counter", clock.now),
+                    self.assertRaisesRegex(ValueError, "Service timed out"),
+                ):
+                    replay.run_service(
+                        llm,
+                        None,
+                        lambda **kwargs: kwargs,
+                        rows,
+                        label="timeout",
+                        concurrency=2,
+                        arrivals=[0] * len(rows),
+                        timeout_s=1,
+                        service_sink=sink,
+                    )
+                service = sink[0]
+                self.assertEqual(["long"] if stall == "add_request" else ["long", "short1"], rendered)
+                self.assertEqual(1, len(engine.joined))
+                self.assertEqual(["long"], [r["group"] for r in service["requests"]])
+                self.assertEqual("timeout/long", service["requests"][0]["internal_id"])
+                self.assertEqual(["timeout/long"], service["client_outstanding_ids"])
+                self.assertEqual(["short1", "short2", "short3"], service["not_submitted_groups"])
+                self.assertEqual(1, service["submitted"])
+                self.assertFalse(service["completed"])
+                self.assertEqual({"timeout/long": 6}, engine.active)
+                retirement.assert_not_called()
+                self.assertAlmostEqual(1.1, service["complete_hot_wall_s"])
+
     def test_open_arrival_identity_order_and_finiteness(self):
         rows = [{"group": "a"}, {"group": "b"}]
         with tempfile.TemporaryDirectory() as directory:
