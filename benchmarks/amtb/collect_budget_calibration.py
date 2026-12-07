@@ -127,6 +127,7 @@ def launch(argv, output, remaining, journal):
         # Keep the leader unreaped until teardown. Its PID cannot be reused,
         # including when it has exited but still owns live worker descendants.
         try:
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             require(os.getpgid(process.pid) == process.pid, "Calibration child changed process ownership")
             os.killpg(process.pid, signal.SIGTERM)
             time.sleep(1)
@@ -144,7 +145,15 @@ def launch(argv, output, remaining, journal):
             if pending_signal is not None:
                 on_signal(pending_signal, None)
             write(output / "process.json", journal)
-            code = process.wait(timeout=remaining)
+            while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                delay = remaining - (time.monotonic() - start)
+                if delay <= 0:
+                    raise subprocess.TimeoutExpired(argv, remaining)
+                time.sleep(min(delay, 0.05))
+            # Even a successful runner may leave descendants. Tear down while
+            # its unreaped leader still anchors the registered process group.
+            stop_owned_session()
+            code = process.returncode
             journal.update(
                 status="complete" if code == 0 else "failed", exit_code=code, process_wall_s=time.monotonic() - start
             )

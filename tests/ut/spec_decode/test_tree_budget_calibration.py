@@ -283,6 +283,57 @@ class TestCalibrationCollector(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.killpg(journal["pgid"], 0)
 
+    def test_exited_cpu_parent_cleans_live_descendants_before_reaping(self):
+        def live_group(pgid):
+            result = []
+            for filename in Path("/proc").glob("[0-9]*/stat"):
+                try:
+                    fields = filename.read_text().rsplit(")", 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if int(fields[2]) == pgid and fields[0] not in ("Z", "X"):
+                    result.append(int(filename.parent.name))
+            return result
+
+        child = (
+            "import os,sys,time; from pathlib import Path; "
+            "Path(sys.argv[2]).write_text(str(os.getpid())); "
+            "\nwhile Path(sys.argv[1]).exists(): time.sleep(0.01)"
+        )
+        parent = (
+            "import os,subprocess,sys,time; from pathlib import Path; "
+            f"subprocess.Popen([sys.executable, '-c', {child!r}, sys.argv[1], sys.argv[2]]); "
+            "\nwhile not Path(sys.argv[2]).exists(): time.sleep(0.01)"
+            "\nos._exit(int(sys.argv[3]))"
+        )
+        for code in (7, 0):
+            with self.subTest(exit_code=code), tempfile.TemporaryDirectory() as directory:
+                root, journal = Path(directory), {}
+                sentinel, ready = root / "keep-child-alive", root / "child-ready"
+                sentinel.write_text("test-owned CPU child")
+                (root / "service").mkdir()
+                (root / "service/raw_results.json").write_text('{"unit": true}')
+                try:
+                    argv = [sys.executable, "-c", parent, str(sentinel), str(ready), str(code)]
+                    if code:
+                        with self.assertRaisesRegex(ValueError, "Calibration model process failed"):
+                            self.collector.launch(argv, root, 5, journal)
+                    else:
+                        self.assertEqual(self.collector.launch(argv, root, 5, journal), {"unit": True})
+                    self.assertTrue(ready.exists())
+                    self.assertEqual(journal["exit_code"], code)
+                    deadline = time.monotonic() + 1
+                    while live_group(journal["pgid"]) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertFalse(live_group(journal["pgid"]))
+                finally:
+                    # A failed regression must also let its own CPU child exit,
+                    # without signalling a group after its leader was reaped.
+                    sentinel.unlink(missing_ok=True)
+                    deadline = time.monotonic() + 1
+                    while live_group(journal.get("pgid")) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+
     def test_parent_termination_and_keyboard_interrupt_drain_cpu_child(self):
         # Each wrapper owns one real CPU child in a distinct session. Signal
         # only the wrapper, reproducing an outer launcher's cleanup boundary.
