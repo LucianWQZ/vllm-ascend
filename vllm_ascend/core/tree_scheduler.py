@@ -104,7 +104,9 @@ class TreeScheduler(Scheduler):
             result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
             helper = self._amtb_reservation
             if helper is not None and (self._tree_continuous_profile or helper.active_cohort is not None):
-                helper.on_request_finished(request.request_id)
+                retired_all = helper.on_request_finished(request.request_id)
+                if self._tree_continuous_profile and retired_all:
+                    logger.info("AMTB continuous native retirement: %s", helper.receipt())
                 if not self._tree_continuous_profile and helper.active_cohort is None:
                     logger.info("AMTB finite8 native retirement: %s", helper.last_cohort_receipt)
             return result

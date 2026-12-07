@@ -122,6 +122,11 @@ class AdaptiveTreeReservation:
         self._types = _native_types()
         t = self._types
         kv = kv_cache_manager
+        if continuous:
+            _require(
+                type(getattr(kv, "watermark_blocks", 0)) is int and getattr(kv, "watermark_blocks", 0) == 0,
+                "Continuous full-context reservations require zero native watermark",
+            )
         _require(
             type(kv) is t.kv and type(kv.coordinator) is t.coordinator,
             "Native no-prefix KV manager/coordinator required",
@@ -271,6 +276,13 @@ class AdaptiveTreeReservation:
             and self._kv.max_model_len == CONTEXT_BOUND
             and self._pool.enable_caching is False,
             "Native manager/pool/config identity changed",
+        )
+        _require(
+            not self._continuous
+            or (
+                type(getattr(self._kv, "watermark_blocks", 0)) is int and getattr(self._kv, "watermark_blocks", 0) == 0
+            ),
+            "Continuous native watermark changed",
         )
         for obj, cls, name, function in self._hooks:
             value = getattr(obj, name, None)
@@ -550,7 +562,7 @@ class AdaptiveTreeReservation:
                 self._failed = type(exc).__name__ + ": " + str(exc)
                 raise
 
-    def on_request_finished(self, request_id: str) -> None:
+    def on_request_finished(self, request_id: str) -> bool | None:
         """Observe native freeing; never treat pop or a finished ID as free stock."""
         with self._lock:
             if self._continuous:
@@ -560,7 +572,7 @@ class AdaptiveTreeReservation:
                 self._published.pop(request_id, None)
                 self._admitted.discard(request_id)
                 self._continuous_finishes += 1
-                return
+                return not self._peak
             _require(
                 self._cohort is not None and request_id in self._expected and request_id not in self._finished,
                 "Unknown/duplicate finished request",

@@ -281,6 +281,23 @@ class TestContinuousReservations(unittest.TestCase):
         helper.on_request_finished(b.request_id)
         self.assertIsNotNone(helper.allocate_slots(c, 16))
 
+    def test_nonzero_watermark_is_rejected_before_install_or_mutation(self):
+        kv, original, requests = stock.fixture(self.mamba)
+        kv.watermark_blocks = 1
+        with patch.object(stock.reservation, "_native_types", return_value=original._types):
+            with self.assertRaisesRegex(stock.reservation.ReservationError, "zero native watermark"):
+                stock.reservation.AdaptiveTreeReservation(kv, continuous=True)
+        self.assertEqual(kv.calls, 0)
+        kv.watermark_blocks = 0
+        with patch.object(stock.reservation, "_native_types", return_value=original._types):
+            helper = stock.reservation.AdaptiveTreeReservation(kv, continuous=True)
+        helper.allocate_slots(requests[0], 16)
+        self.assertEqual(helper.receipt()["continuous_admissions"], 1)
+        kv.free(requests[0])
+        self.assertTrue(helper.on_request_finished(requests[0].request_id))
+        self.assertEqual(helper.receipt()["last_stock"], {"B": 2025, "F": 2024, "P": 0})
+        self.assertEqual(helper.receipt()["peak"], {})
+
     def test_unexpected_failure_after_native_mutation_remains_sticky(self):
         kv, helper, requests = stock.fixture(self.mamba, continuous=True)
         kv.mode = "partial_raise"
