@@ -142,7 +142,7 @@ class TestTreeFiniteProfile(unittest.TestCase):
 
     def make(self, *, mode="ON", profile=prefill.PROFILE, budget=48, count=8):
         namespace, queue = harness()
-        kv, helper, requests = stock.fixture(self.mamba)
+        kv, helper, requests = stock.fixture(self.mamba, continuous=profile == "continuous_v2")
         requests = requests[:count]
         for request in requests:
             request.sampling_params = NS(max_tokens=64, n=1, temperature=0.0, sampling_type=NS(name="GREEDY"))
@@ -202,7 +202,7 @@ class TestTreeFiniteProfile(unittest.TestCase):
             requests={r.request_id: r for r in requests},
             defer_block_free=False,
         )
-        namespace["AdaptiveTreeReservation"] = lambda manager: helper
+        namespace["AdaptiveTreeReservation"] = lambda manager, **options: helper
         scheduler = namespace["TreeScheduler"](context)
         return scheduler, helper, requests, namespace
 
@@ -282,6 +282,52 @@ class TestTreeFiniteProfile(unittest.TestCase):
         scheduler.schedule()
         self.assertEqual(scheduler.native_running_index, 1)
         self.assertEqual(len(scheduler.running), 2)
+
+    def test_continuous_successful_prefills_yield_decode_even_after_first_token_retirement(self):
+        scheduler_path, _, _, _ = native_sources()
+        stop_path = scheduler_path.with_name("utils.py")
+        stop_body = next(
+            node
+            for node in ast.parse(stop_path.read_text()).body
+            if isinstance(node, ast.FunctionDef) and node.name == "check_stop"
+        )
+        stop_namespace = {"RequestStatus": NS(FINISHED_STOPPED="stop", FINISHED_LENGTH_CAPPED="length")}
+        compile_module([stop_body], stop_path, stop_namespace)
+        for mode in ("OFF", "ON"):
+            for finish_reason in (None, "stop", "length"):
+                with self.subTest(mode=mode, finish_reason=finish_reason):
+                    scheduler, _, requests, _ = self.make(mode=mode, profile="continuous_v2", count=4)
+                    old = requests[0]
+                    scheduler.schedule()
+                    old.spec_token_ids = [7] * (48 if mode == "OFF" else 32)
+                    old_publication = old.spec_token_ids[:]
+                    for newcomer in requests[1:-1]:
+                        joined = scheduler.schedule()
+                        self.assertEqual(joined.scheduled_new_reqs, [newcomer])
+                        newcomer.spec_token_ids = [8] * (48 if mode == "OFF" else 15)
+                        new_publication = newcomer.spec_token_ids[:]
+                        if finish_reason is not None:
+                            newcomer.pooling_params = None
+                            newcomer.output_token_ids, newcomer.num_output_tokens = [2], 1
+                            newcomer.sampling_params.eos_token_id = 2 if finish_reason == "stop" else 3
+                            newcomer.sampling_params.stop_token_ids = []
+                            newcomer.max_tokens = 64 if finish_reason == "stop" else 1
+                            self.assertTrue(stop_namespace["check_stop"](newcomer, 2048))
+                            self.assertEqual(newcomer.status, finish_reason)
+                            scheduler.running.remove(newcomer)
+                            newcomer.finished = True
+                            self.assertEqual(scheduler._free_request(newcomer), (None, None))
+                        self.assertTrue(scheduler.waiting)
+                        waiting = [request.request_id for request in scheduler.waiting]
+                        decoded = scheduler.schedule()
+                        self.assertFalse(decoded.scheduled_new_reqs)
+                        self.assertEqual(scheduler.native_running_index, 0)
+                        self.assertIn(old, scheduler.running)
+                        self.assertEqual([request.request_id for request in scheduler.waiting], waiting)
+                        self.assertEqual(old.spec_token_ids, old_publication)
+                        self.assertEqual(newcomer.spec_token_ids, new_publication)
+                        self.assertEqual(scheduler.native_spec_tokens, 48)
+                        self.assertEqual(scheduler.num_spec_tokens, 15)
 
     def test_actual_greedy_and_exact_eight_are_checked_before_native(self):
         for change in ("temperature", "sampling_type", "n"):

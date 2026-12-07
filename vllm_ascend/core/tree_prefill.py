@@ -124,6 +124,7 @@ def execute_once(s, native_body, *, throttle_prefills=False):
         and len(s.running) < min(s.max_num_active_reqs, s.max_num_running_reqs)
         and getattr(s._pause_state, "name", None) == "UNPAUSED"
     )
+    decode_after_prefill = isolate and s._tree_continuous_profile and bool(s.running)
     expected = None
     if isolate:
         head = s.waiting.peek_request()
@@ -158,6 +159,8 @@ def execute_once(s, native_body, *, throttle_prefills=False):
                 "Single-prefill admission was not one complete native request",
             )
             state["isolated_prefills"] += 1
+            # The newcomer may stop on its first token and immediately free its slot.
+            state["next_call_decode_only"] = decode_after_prefill
     if decode_only:
         require(not output.scheduled_new_reqs, "Decode fallback admitted an unexpected prefill")
     return output
