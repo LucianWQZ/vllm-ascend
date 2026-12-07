@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Bounded, deployment-time calibration through the continuous service runner.
+
+The caller owns the assigned TP2 pair. This tool never selects devices, runs
+parallel model jobs, retries failed populations, or samples customer traffic.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import calibrate_budgets as reduction
+import run_columnmap as common
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read(path):
+    return json.loads(Path(path).read_text())
+
+
+def write(path, data):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def hist_delta(before, after, key):
+    a, b = before[key], after[key]
+    result = {k: b.get(k, 0) - a.get(k, 0) for k in set(a) | set(b)}
+    require(all(type(v) is int and v >= 0 for v in result.values()), "Runtime counters decreased")
+    return {k: v for k, v in result.items() if v}
+
+
+def output_signature(service, inputs, eos_ids, reference=None):
+    """Return all output work and one strict qualification flag, without filtering."""
+    require(service["completed"] and not service["client_outstanding_ids"], "Incomplete calibration service")
+    records = service["requests"]
+    require([r["group"] for r in records] == [r["group"] for r in inputs], "Calibration population changed")
+    signatures, passed = {}, True
+    # Reuse the exact independent CSV oracle already used by the service runner.
+    grader = common.oracle_module()
+    for record, source in zip(records, inputs):
+        output = record.get("output")
+        if output is None or len(output["outputs"]) != 1:
+            passed = False
+            continue
+        answer = output["outputs"][0]
+        ids = answer["output_token_ids"]
+        terminal = next((i for i, token in enumerate(ids) if token in eos_ids), None)
+        signatures[source["group"]] = (
+            output["input_token_ids"],
+            answer["output_token_ids"],
+            answer["text"],
+            answer["finish_reason"],
+            answer["stop_reason"],
+        )
+        passed &= (
+            output["finished"] is True
+            and answer["finish_reason"] == "stop"
+            and all(type(token) is int and token >= 0 for token in ids)
+            and (terminal is None or terminal == len(ids) - 1)
+            and (
+                answer["stop_reason"] is None or type(answer["stop_reason"]) is int and answer["stop_reason"] in eos_ids
+            )
+            and len(ids) <= source["sampling"]["max_tokens"]
+            and output["input_token_ids"] == record["rendered_input_ids"]
+            and grader.grade(source["text"], answer["text"])["passed"]
+        )
+    if reference is not None:
+        passed &= signatures == reference
+    return signatures, bool(passed)
+
+
+def native_drained(service):
+    rows = service["retirement"]["both_TP_drain"]
+    require(len(rows) == 2 and {r["rank"] for r in rows} == {0, 1}, "Missing TP drain")
+    return all(
+        r["failed"] is False
+        and not any(r["counts"].values())
+        and r["native_idle_before_synchronize"] is True
+        and r["native_idle_after_synchronize"] is True
+        and r["synchronize_calls"] == 1
+        for r in rows
+    )
+
+
+def actual_identity(raw):
+    rows = sorted(raw["loaded_worker_identity"], key=lambda r: r["rank"])
+    require(len(rows) == 2 and [r["rank"] for r in rows] == [0, 1], "Both actual TP identities required")
+    identity = rows[0].get("calibration_identity")
+    require(
+        isinstance(identity, dict) and rows[1].get("calibration_identity") == identity, "Actual identities disagree"
+    )
+    return identity
+
+
+def launch(argv, output, remaining, journal):
+    """Own one child session; a deadline terminates only this registered group."""
+    start = time.monotonic()
+    with (output / "process.log").open("x") as log:
+        process = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        journal.update(pid=process.pid, pgid=process.pid, argv=argv, status="running")
+        write(output / "process.json", journal)
+        try:
+            code = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            # Do not reap the session leader until group teardown: its PID
+            # cannot be reused while it remains our live child or zombie.
+            try:
+                require(os.getpgid(process.pid) == process.pid, "Calibration child changed process ownership")
+                os.killpg(process.pid, signal.SIGTERM)
+                time.sleep(1)
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=30)
+            journal.update(status="deadline_exceeded", process_wall_s=time.monotonic() - start)
+            write(output / "process.json", journal)
+            raise TimeoutError("Calibration deadline reached; no further models will start") from None
+        journal.update(
+            status="complete" if code == 0 else "failed", exit_code=code, process_wall_s=time.monotonic() - start
+        )
+        write(output / "process.json", journal)
+        require(code == 0, "Calibration model process failed; inspect its retained log before retrying")
+    return read(output / "service" / "raw_results.json")
+
+
+def collect(args):
+    module = reduction.calibration_module()
+    plan = read(args.plan)
+    caps = module.megatree_capabilities(48)
+    require(
+        type(plan["context"]) is int and 1 <= plan["context"] <= 2048,
+        "The current continuous interface is limited to context2048",
+    )
+    require(
+        type(plan["max_num_seqs"]) is int and 1 <= plan["max_num_seqs"] <= caps.max_requests,
+        "Unsupported continuous request capacity",
+    )
+    budgets = plan.get("budgets", list(caps.budgets))
+    require(budgets and len(budgets) == len(set(budgets)), "Unique calibration candidates required")
+    for budget in budgets:
+        caps.plan(budget)
+    require(plan["fallback_budget"] in budgets, "Known conservative fallback must be measured")
+    require(len(budgets) + 1 <= args.max_model_loads, "Calibration model-load bound is too small")
+    require(args.max_seconds > 0 and args.max_services > 0, "Finite positive calibration bounds required")
+    require(0 < args.max_seconds < float("inf"), "Finite calibration deadline required")
+    repeats = plan.get("repeats", 1)
+    require(type(repeats) is int and repeats >= 1, "Positive repeat count required")
+    bands, loads, populations, population_hashes = [], [], {}, {}
+    for item in plan["loads"]:
+        filename = (args.plan.parent / item["requests"]).resolve()
+        inputs = read(filename)
+        name = item["band"]["name"]
+        require(name not in populations and inputs, "Unique nonempty calibration populations required")
+        require(
+            type(item["concurrency"]) is int and 1 <= item["concurrency"] <= plan["max_num_seqs"],
+            "Invalid external calibration concurrency",
+        )
+        bands.append(module.LoadBand(**item["band"]))
+        loads.append(
+            dict(
+                label=name,
+                requests=str(filename),
+                concurrency=item["concurrency"],
+                **({"arrivals": str((args.plan.parent / item["arrivals"]).resolve())} if item.get("arrivals") else {}),
+            )
+        )
+        populations[name] = inputs
+        population_hashes[name] = hashlib.sha256(filename.read_bytes()).hexdigest()
+    module.validate_load_bands(bands, plan["max_num_seqs"], plan["context"])
+    warmup_count = plan.get("warmup_requests", 8)
+    require(
+        type(warmup_count) is int and 1 <= warmup_count <= len(populations[loads[0]["label"]]),
+        "Invalid isolated warmup population size",
+    )
+    service_calls = (len(loads) * repeats + 1) * (len(budgets) + 1)
+    require(loads and service_calls <= args.max_services, "Service-call bound exceeded")
+    runner = Path(__file__).with_name("run_continuous.py")
+    if not args.run:
+        return {
+            "model_loaded": False,
+            "loads": loads,
+            "budgets": budgets,
+            "runner_available": runner.is_file(),
+            "model_loads": len(budgets) + 1,
+            "measured_services": len(loads) * repeats * (len(budgets) + 1),
+            "total_service_calls_including_warmup": service_calls,
+        }
+    require(runner.is_file(), "The actual continuous runner must be installed beside this collector")
+    args.output.mkdir(parents=True, exist_ok=False)
+    write(args.output / "load_plan.json", loads)
+    state = {
+        "plan": plan,
+        "devices": os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
+        "runs": [],
+        "complete": False,
+        "limits": {
+            "wall_seconds": args.max_seconds,
+            "model_loads": args.max_model_loads,
+            "service_calls_including_warmup": args.max_services,
+        },
+    }
+    start, samples, reference, identity, reference_identity = time.monotonic(), [], {}, None, None
+    reference_warmup = None
+    reference_load_plan, reference_eos = None, None
+    try:
+        for budget in (None, *budgets):
+            remaining = args.max_seconds - (time.monotonic() - start)
+            require(remaining > 0, "Calibration exhausted its total deadline")
+            job = args.output / ("native_reference" if budget is None else f"fixed_{budget}")
+            job.mkdir()
+            argv = [
+                sys.executable,
+                str(runner),
+                "--run",
+                "--model",
+                plan["model"],
+                "--draft",
+                plan["draft"],
+                "--amtb",
+                "OFF" if budget is None else "ON",
+                "--amtb-profile",
+                "continuous_v2",
+                "--native-budget",
+                "48",
+                "--output",
+                str(job / "service"),
+                "--load-plan",
+                str(args.output / "load_plan.json"),
+                "--context",
+                str(plan["context"]),
+                "--max-num-seqs",
+                str(plan["max_num_seqs"]),
+                "--concurrency",
+                str(max(load["concurrency"] for load in loads)),
+                "--warmup-requests",
+                str(plan.get("warmup_requests", 8)),
+                "--repeats",
+                str(repeats),
+                "--timeout",
+                str(min(plan.get("service_timeout", 600), remaining)),
+            ]
+            if budget is not None:
+                argv.extend(("--fixed-budget", str(budget)))
+            journal = {"budget": budget, "remaining_deadline_s": remaining}
+            state["runs"].append(journal)
+            write(args.output / "collection_state.json", state)
+            raw = launch(argv, job, remaining, journal)
+            discovered = actual_identity(raw)
+            eos_ids = raw.get("eos_identity", {}).get("effective_ids")
+            require(
+                eos_ids and all(type(token) is int and token >= 0 for token in eos_ids),
+                "Actual renderer/generation EOS identities required",
+            )
+            warmup = raw["warmup_services"]
+            require(len(warmup) == 1, "One complete isolated warm service required per model instance")
+            warm_signature, warm_passed = output_signature(
+                warmup[0],
+                populations[loads[0]["label"]][: plan.get("warmup_requests", 8)],
+                eos_ids,
+                reference_warmup,
+            )
+            warm_passed &= native_drained(warmup[0])
+            if budget is None:
+                require(
+                    all(r["physical_capacity"] == 48 and r["amtb"] == "OFF" for r in raw["loaded_worker_identity"]),
+                    "Reference must be actual native OFF48",
+                )
+                reference_identity = discovered
+                reference_load_plan, reference_eos = raw["load_plan"], sorted(set(eos_ids))
+                require(warm_passed, "Native warmup failed correctness or retirement")
+                reference_warmup = warm_signature
+            if budget is not None:
+                require(
+                    raw["load_plan"] == reference_load_plan and sorted(set(eos_ids)) == reference_eos,
+                    "External request/arrival plan or actual EOS contract changed",
+                )
+                require(
+                    all(r["physical_capacity"] == 48 and r["amtb"] == "ON" for r in raw["loaded_worker_identity"]),
+                    "Fixed calibration must use actual ON C48",
+                )
+                require(
+                    identity is None or discovered == identity,
+                    "Calibration implementation or resource identity changed",
+                )
+                require(
+                    {k: v for k, v in discovered.items() if k != "resource_limits"}
+                    == {k: v for k, v in reference_identity.items() if k != "resource_limits"},
+                    "Reference and calibration model/runtime/source contracts differ",
+                )
+                identity = discovered
+            require(len(raw["services"]) == len(loads) * repeats, "All planned services must finish")
+            for index, service in enumerate(raw["services"]):
+                name = service.get("band")
+                require(name in populations, "Service must identify its planned calibration band")
+                require(
+                    service["request_file_sha256"] == population_hashes[name], "Frozen calibration input bytes changed"
+                )
+                inputs = populations[name]
+                sample_id = f"{name}/{index}/{population_hashes[name]}"
+                signature, passed = output_signature(service, inputs, eos_ids, reference.get(sample_id))
+                passed &= native_drained(service) and warm_passed
+                if budget is None:
+                    require(passed, "Native reference failed task/finish/state checks; keep the whole population")
+                    reference[sample_id] = signature
+                    continue
+                require(sample_id in reference, "Candidate service order differs from reference")
+                first = sorted(service["runtime_before_by_TP"], key=lambda r: r["rank"])
+                last = sorted(service["retirement"]["both_TP_drain"], key=lambda r: r["rank"])
+                histograms = [hist_delta(a, b, "decode_proposal_r_budget_histogram") for a, b in zip(first, last)]
+                require(histograms[0] == histograms[1], "TP decode budget counters disagree")
+                positive = {
+                    int(key.split("/")[1]) for key, count in histograms[0].items() if count and int(key.split("/")[1])
+                }
+                actual_budget = next(iter(positive)) if len(positive) == 1 else 0
+                consumed = [
+                    hist_delta(a["continuous_lifecycle"], b["continuous_lifecycle"], "target_budget_histogram")
+                    for a, b in zip(first, last)
+                ]
+                require(consumed[0] == consumed[1], "TP Target consumption counters disagree")
+                # A published preference alone does not demonstrate that Target
+                # consumed it. Prefill trees may legitimately retain N15 here.
+                if not any(int(key.split("/")[1]) == actual_budget for key in consumed[0]):
+                    actual_budget = 0
+                actual_r = max((int(key.split("/")[0]) for key in histograms[0]), default=0)
+                samples.append(
+                    module.BudgetMeasurement(
+                        name,
+                        budget,
+                        sample_id,
+                        service["complete_hot_wall_s"],
+                        sum(
+                            next((i for i, token in enumerate(value[1]) if token in eos_ids), len(value[1]))
+                            for value in signature.values()
+                        ),
+                        len(inputs),
+                        len(signature),
+                        bool(passed),
+                        actual_r,
+                        actual_budget,
+                        48,
+                    )
+                )
+            journal.update(
+                cold_load_and_ready_s=raw["cold_load_and_ready_s"],
+                warmup_complete_wall_s=warmup[0]["complete_hot_wall_s"],
+                actual_identity=discovered,
+            )
+            write(args.output / "collection_state.json", state)
+        require(identity is not None, "No actual calibration identity collected")
+        table = dict(
+            identity=identity,
+            storage_capacity=48,
+            fallback_budget=plan["fallback_budget"],
+            bands=[module.asdict(band) for band in bands],
+            measurements=[module.asdict(sample) for sample in samples],
+        )
+        write(args.output / "measurements.json", table)
+        profile, summary = module.calibrate_profile(
+            identity,
+            caps,
+            bands,
+            samples,
+            fallback_budget=plan["fallback_budget"],
+            relative_tolerance=args.relative_tolerance,
+            max_samples=args.max_services,
+        )
+        write(args.output / "profile.json", {**profile.to_dict(), "calibration_summary": summary})
+        module.BudgetProfile.load(args.output / "profile.json", identity, caps)
+        state.update(complete=True, calibration_summary=summary)
+        return state
+    except Exception as error:
+        state["error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        state.update(
+            calibration_wall_s=time.monotonic() - start,
+            accelerator_chip_seconds=2 * sum(r.get("process_wall_s", 0) for r in state["runs"]),
+        )
+        write(args.output / "collection_state.json", state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--run", action="store_true", help="Explicitly load models on the caller's assigned TP2 pair")
+    parser.add_argument("--max-seconds", type=float, default=3600)
+    parser.add_argument("--max-model-loads", type=int, default=4)
+    parser.add_argument("--max-services", type=int, default=32)
+    parser.add_argument("--relative-tolerance", type=float, default=0.02)
+    print(json.dumps(collect(parser.parse_args()), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

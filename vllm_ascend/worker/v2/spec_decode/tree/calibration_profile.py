@@ -261,6 +261,37 @@ class BudgetProfile:
         return profile
 
 
+def validate_load_bands(bands: Iterable[LoadBand], max_rows: int, max_context: int) -> None:
+    """Reject ambiguous or unsupported calibration plans before loading models."""
+    _positive_int(max_rows, "max_rows")
+    _positive_int(max_context, "max_context")
+    bands = tuple(bands)
+    if not bands:
+        raise ValueError("Nonempty calibration load bands required")
+    names = set()
+    for band in bands:
+        if not isinstance(band.name, str) or not band.name or band.name in names:
+            raise ValueError("Calibration bands need unique names")
+        names.add(band.name)
+        if (
+            type(band.min_rows) is not int
+            or type(band.max_rows) is not int
+            or not 1 <= band.min_rows <= band.max_rows <= max_rows
+            or type(band.min_context) is not int
+            or type(band.max_context) is not int
+            or not 0 <= band.min_context <= band.max_context <= max_context
+            or type(band.max_waiting_prefills) is not int
+            or band.max_waiting_prefills < 0
+        ):
+            raise ValueError("Invalid calibration load band or budget")
+    for index, a in enumerate(bands):
+        for b in bands[index + 1 :]:
+            if max(a.min_rows, b.min_rows) <= min(a.max_rows, b.max_rows) and max(a.min_context, b.min_context) <= min(
+                a.max_context, b.max_context
+            ):
+                raise ValueError("Calibration bands overlap")
+
+
 def _validate_profile(profile: BudgetProfile) -> None:
     caps = profile.capabilities
     identity = json.loads(profile.identity_json)
@@ -276,33 +307,15 @@ def _validate_profile(profile: BudgetProfile) -> None:
         caps.plan(n)
         if n > hard_limit:
             raise ValueError("Calibration exceeds the customer's hard budget limit")
-    if profile.fallback_budget not in profile.measured_budgets:
-        raise ValueError("Fallback needs calibration evidence")
-    names = set()
-    for rule in profile.rules:
-        band = rule.band
-        if not isinstance(band.name, str) or not band.name or band.name in names:
-            raise ValueError("Calibration bands need unique names")
-        names.add(band.name)
-        if (
-            type(band.min_rows) is not int
-            or type(band.max_rows) is not int
-            or not 1 <= band.min_rows <= band.max_rows <= min(caps.max_requests, profile.limits.max_num_seqs)
-            or type(band.min_context) is not int
-            or type(band.max_context) is not int
-            or not 0 <= band.min_context <= band.max_context <= profile.limits.max_model_len
-            or type(band.max_waiting_prefills) is not int
-            or band.max_waiting_prefills < 0
-            or rule.budget not in profile.measured_budgets
-        ):
-            raise ValueError("Invalid calibration load band or budget")
-    for index, first in enumerate(profile.rules):
-        for second in profile.rules[index + 1 :]:
-            a, b = first.band, second.band
-            if max(a.min_rows, b.min_rows) <= min(a.max_rows, b.max_rows) and max(a.min_context, b.min_context) <= min(
-                a.max_context, b.max_context
-            ):
-                raise ValueError("Calibration bands overlap")
+    if profile.fallback_budget not in profile.measured_budgets or any(
+        rule.budget not in profile.measured_budgets for rule in profile.rules
+    ):
+        raise ValueError("Fallback and rules need calibration evidence")
+    validate_load_bands(
+        (rule.band for rule in profile.rules),
+        min(caps.max_requests, profile.limits.max_num_seqs),
+        profile.limits.max_model_len,
+    )
     if profile.selection_basis == "cost-only-conservative" and any(
         rule.budget != profile.fallback_budget for rule in profile.rules
     ):
@@ -338,6 +351,11 @@ def calibrate_profile(
     bands, samples = tuple(bands), tuple(measurements)
     if not bands or not samples or len(samples) > max_samples:
         raise ValueError("Calibration requires a bounded, nonempty measurement population")
+    validate_load_bands(
+        bands,
+        min(capabilities.max_requests, identity["resource_limits"]["max_num_seqs"]),
+        identity["resource_limits"]["max_model_len"],
+    )
     grouped = defaultdict(lambda: defaultdict(list))
     for sample in samples:
         capabilities.plan(sample.budget)

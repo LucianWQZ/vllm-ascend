@@ -5,11 +5,13 @@
 import copy
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -165,6 +167,99 @@ class TestTreeBudgetCalibration(unittest.TestCase):
         overlap[1] = replace(bands[1], min_rows=4)
         with self.assertRaisesRegex(ValueError, "overlap"):
             C.calibrate_profile(identity(), C.megatree_capabilities(48), overlap, rows, fallback_budget=15)
+
+
+class TestCalibrationCollector(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        filename = _ROOT / "benchmarks/amtb/collect_budget_calibration.py"
+        spec = importlib.util.spec_from_file_location("_tree_budget_collector_cpu", filename)
+        cls.collector = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(filename.parent), *sys.path]):
+            spec.loader.exec_module(cls.collector)
+
+    def test_dry_plan_and_model_call_bound_do_not_load_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "requests.json").write_text(json.dumps([{"group": f"unit-{i}"} for i in range(8)]))
+            plan = {
+                "model": "unit-test-model",
+                "draft": "unit-test-draft",
+                "context": 2048,
+                "max_num_seqs": 8,
+                "fallback_budget": 15,
+                "loads": [
+                    {
+                        "requests": "requests.json",
+                        "concurrency": 4,
+                        "band": {"name": "low", "min_rows": 1, "max_rows": 4, "max_context": 2048},
+                    }
+                ],
+            }
+            filename = root / "plan.json"
+            filename.write_text(json.dumps(plan))
+            args = SimpleNamespace(
+                plan=filename,
+                output=root / "not-created",
+                run=False,
+                max_model_loads=4,
+                max_seconds=5,
+                max_services=8,
+                relative_tolerance=0.02,
+            )
+            with patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model load")):
+                result = self.collector.collect(args)
+                self.assertFalse(result["model_loaded"])
+                self.assertEqual(result["model_loads"], 4)
+                self.assertFalse(args.output.exists())
+                args.max_model_loads = 3
+                with self.assertRaisesRegex(ValueError, "model-load bound"):
+                    self.collector.collect(args)
+
+    def test_strict_ids_and_eos_are_separate_from_csv_answer(self):
+        oracle = self.collector.common.oracle_module()
+        prompt = oracle.PREFIX + "000000000001,Oslo,Basic,Create\n000000000002,Rome,Pro,Renew"
+        inputs = [{"group": "unit-request", "text": prompt, "sampling": {"max_tokens": 64}}]
+        service = {
+            "completed": True,
+            "client_outstanding_ids": [],
+            "requests": [
+                {
+                    "group": "unit-request",
+                    "rendered_input_ids": [7, 8],
+                    "output": {
+                        "finished": True,
+                        "input_token_ids": [7, 8],
+                        "outputs": [
+                            {
+                                "output_token_ids": [42, 151645],
+                                "text": oracle.expected_csv(prompt),
+                                "finish_reason": "stop",
+                                "stop_reason": None,
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+        reference, passed = self.collector.output_signature(service, inputs, {151645})
+        self.assertTrue(passed)
+        changed = copy.deepcopy(service)
+        changed["requests"][0]["output"]["outputs"][0]["output_token_ids"] = [43, 151645]
+        _, passed = self.collector.output_signature(changed, inputs, {151645}, reference)
+        self.assertFalse(passed)
+        changed["requests"][0]["output"]["outputs"][0]["output_token_ids"] = [151645, 42]
+        _, passed = self.collector.output_signature(changed, inputs, {151645})
+        self.assertFalse(passed)
+
+    def test_real_cpu_child_deadline_stops_only_its_owned_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, journal = Path(directory), {}
+            with self.assertRaises(TimeoutError):
+                self.collector.launch([sys.executable, "-c", "import time; time.sleep(5)"], root, 0.03, journal)
+            self.assertEqual(journal["status"], "deadline_exceeded")
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(journal["pgid"], 0)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,71 @@ budget: construction budget B equals verification budget N. Storage capacity C
 is separate and reserves C+1 root-inclusive state slots. C48 supports N15/32/48;
 the native C24/N24 path does not establish dynamic N24 support inside C48.
 
-## Collect and select
+## Bounded collection
+
+`collect_budget_calibration.py` reuses `run_continuous.py`: one persistent
+instance per fixed candidate, isolated warmup, then the configured complete
+services. It first measures native OFF48 as the strict output reference. This
+collector currently covers the C48/15-32-48 configuration; it does not silently
+replace another customer's native default with48.
+
+Prepare CSV inputs with the existing generator and a new seed. The resulting
+flat request list is replayed with immediate replacement at the specified
+concurrency; it is not drained every eight requests.
+
+```bash
+python benchmarks/amtb/generate_columnmap.py --generate \
+  --mode new-seeds --seed 2026120701 --layout-seed 2026120702 \
+  --cohorts 2 --output calibration-inputs
+```
+
+Save a deployment-specific `calibration-plan.json`. Paths below are relative
+to that file; replace the model paths with the installed, validated pair.
+
+```json
+{
+  "model": "/path/to/Qwen3.8-27B",
+  "draft": "/path/to/Qwen3.8-27B-DFlash2",
+  "context": 2048,
+  "max_num_seqs": 8,
+  "budgets": [15, 32, 48],
+  "fallback_budget": 15,
+  "warmup_requests": 8,
+  "repeats": 1,
+  "loads": [
+    {"requests": "calibration-inputs/requests.json", "concurrency": 4,
+     "band": {"name": "low", "min_rows": 1, "max_rows": 4, "max_context": 2048}},
+    {"requests": "calibration-inputs/requests.json", "concurrency": 8,
+     "band": {"name": "high", "min_rows": 5, "max_rows": 8, "max_context": 2048}}
+  ]
+}
+```
+
+The caller assigns an available TP2 pair using its normal launch environment.
+The default command prints a plan without loading models; adding `--run`
+collects serially on that pair.
+
+```bash
+python benchmarks/amtb/collect_budget_calibration.py \
+  --plan calibration-plan.json --output calibration-output \
+  --max-seconds 3600 --max-model-loads 4 --max-services 32
+```
+
+The elapsed deadline, model-load limit and service-call limit include the
+reference and warmup calls. A timeout stops only the tool's registered child
+session, preserves partial evidence and emits no ready profile. The final
+directory contains raw service results/logs, `measurements.json`, `profile.json`
+and `collection_state.json`. The latter separates cold/ready, warmup, total
+calibration time and allocated accelerator chip-seconds. Two TP chips are
+counted once each; TP rank timings are not added as service wall time.
+
+The collector obtains the identity from both actual workers. It checks frozen
+inputs/arrivals, full IDs/text/EOS and independent CSV oracles, native retirement
+and the actual decode proposal budgets. A nominal fixed32 run that falls back
+to15 is retained as mixed execution and cannot become a pure N32 cost sample.
+Prefill15 and skipped native proposals remain part of the measured work.
+
+## Select from retained measurements
 
 Collect measurements before accepting customer traffic. Use correct,
 representative requests and a bounded number of complete service runs. The
@@ -46,6 +110,8 @@ The input JSON contains `identity`, `storage_capacity`, `fallback_budget`,
 `max_context`, optional `min_context` and `max_waiting_prefills`. Measurement
 fields follow `BudgetMeasurement` in `calibration_profile.py`; `sample_id`
 identifies the same frozen input and technical repetition across candidates.
+`actual_budget` records the consumed, non-prefill proposal budget, with0 for a
+mixed run; `storage_capacity` must match the profile's actual physical capacity.
 The command preserves an existing output file and reloads the new profile to
 check its startup identity path. It does not collect measurements itself.
 
