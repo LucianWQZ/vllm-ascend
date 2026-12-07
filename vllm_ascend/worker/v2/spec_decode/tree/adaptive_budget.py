@@ -19,6 +19,7 @@ MAX_WIDE_OWNERS = 4
 STORAGE_CAPACITY = 48
 CONTINUOUS_PROFILE = "continuous_v2"
 CONTINUOUS_BUDGETS = (15, 24, 32, 48)
+CONTINUOUS_UPSHIFT_CONFIRMATIONS = 2
 
 
 def select_budget(rows: int | None, has_prefill: bool | None) -> int:
@@ -208,6 +209,10 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self.hard_budget_limit = STORAGE_CAPACITY
         self.target_budget_histogram: dict[str, int] = {}
         self.capacity_fallbacks = 0
+        self.upshift_holds = self.confirmed_upshifts = 0
+        self._calibrated_budget = NARROW_BUDGET
+        self._upshift_signature = None
+        self._upshift_matches = 0
         self.last_consumed: tuple[tuple[str, int, int, int, int], ...] = ()
         self.joined_prefills = 0
         self.slot_reuses = 0
@@ -300,9 +305,49 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
                 )
         self._require(budget is not None, "No legal resident budget remains; restart this worker")
         self.capacity_fallbacks += int(not prefill and budget < preferred)
+        if self.profile is not None:
+            budget = self._stabilize_calibrated_budget(
+                request_ids, prefill, waiting_prefills, feasible, budget, preferred
+            )
         self.active = BudgetDecision(self.generation, id(batch), request_ids, slots, budget)
         self.built = False
         return self.active
+
+    def _stabilize_calibrated_budget(self, request_ids, prefill, waiting, feasible, budget, preferred):
+        """Confirm only upward changes; queue and capacity reductions act now.
+
+        A stable decode set needs two consecutive legal observations before
+        growth. An intervening prefill, unknown/positive waiting, changed
+        request generation or changed preference restarts that confirmation.
+        This is a host policy hold, not reclamation of any live peak.
+        """
+        if prefill or waiting != 0 or budget <= self._calibrated_budget:
+            self._upshift_signature, self._upshift_matches = None, 0
+            self._calibrated_budget = budget
+            return budget
+        signature = (
+            frozenset((req, *self._request_generations[req]) for req in request_ids),
+            preferred,
+            budget,
+        )
+        self._upshift_matches = self._upshift_matches + 1 if signature == self._upshift_signature else 1
+        self._upshift_signature = signature
+        if self._upshift_matches >= CONTINUOUS_UPSHIFT_CONFIRMATIONS:
+            self.confirmed_upshifts += 1
+            self._calibrated_budget = budget
+            self._upshift_signature, self._upshift_matches = None, 0
+            return budget
+        # A remembered lower action must still pass today's capacity, measured
+        # action and customer-limit guards. Never hold an infeasible old N.
+        legal_hold = tuple(
+            n
+            for n in feasible
+            if n <= min(budget, self._calibrated_budget, self.hard_budget_limit) and n in self.profile.measured_budgets
+        )
+        self._require(bool(legal_hold), "No legal calibrated holding budget remains; restart this worker")
+        self.upshift_holds += 1
+        self._calibrated_budget = max(legal_hold)
+        return self._calibrated_budget
 
     def publish(self, batch, residents: Mapping[str, int], *, skipped: bool) -> BudgetDecision:
         decision = super().publish(batch, residents, skipped=skipped)

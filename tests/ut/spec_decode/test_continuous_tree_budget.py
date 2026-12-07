@@ -46,7 +46,7 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 band.name, n, "same-input", 1.0 if n == preferred else 2.0, 160, 8, 8, True, rows, n, 48
             )
             for band, rows, preferred in ((bands[0], 4, 48), (bands[1], 8, 15))
-            for n in (15, 48)
+            for n in (15, 24, 32, 48)
         ]
         identity = fixture.identity()
         identity["resource_limits"]["num_blocks"] = 2176
@@ -66,11 +66,14 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 if waiting != "missing":
                     current.amtb_waiting_prefills = waiting
                 decision = self.publish(controller, current, residents, residents)
-                self.assertEqual(decision.budget, 48 if waiting == 0 else 15)
+                self.assertEqual(decision.budget, 15)
+                if waiting == 0:
+                    self.assertEqual(self.publish(controller, current, residents, residents).budget, 48)
                 self.assertEqual(controller.capacity_fallbacks, 0)
                 self.assertEqual(controller.proposal_transitions[-1][-1], None if waiting == "missing" else waiting)
         controller, current, residents = self.calibrated_waiting_case()
         current.amtb_waiting_prefills = 0
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
         self.assertEqual(self.publish(controller, current, residents, residents).budget, 48)
         unknown = previous.batch(residents)
         unknown.seq_lens_np = [64]
@@ -98,6 +101,53 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 fixed.configure_capacity(2176)
                 self.publish(fixed, previous.batch({"long": 0}, prefill=True), {"long": 0})
                 self.assertEqual(self.publish(fixed, current, {"long": 0}, {"long"}).budget, 48)
+                self.assertEqual((fixed.upshift_holds, fixed.confirmed_upshifts), (0, 0))
+
+    def test_calibrated_upshift_needs_two_stable_decode_proposals_and_pressure_resets(self):
+        controller, current, residents = self.calibrated_waiting_case()
+        current.amtb_waiting_prefills = 0
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 48)
+        current.amtb_waiting_prefills = 1
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        current.amtb_waiting_prefills = 0
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        current.amtb_waiting_prefills = None
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        current.amtb_waiting_prefills = 0
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 48)
+        self.assertEqual((controller.upshift_holds, controller.confirmed_upshifts), (3, 2))
+        self.assertEqual(controller._live_peaks, {"long": 48})
+
+    def test_join_and_preference_changes_reset_upshift_but_capacity_downshift_is_immediate(self):
+        controller, current, residents = self.calibrated_waiting_case()
+        current.amtb_waiting_prefills = 0
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        residents["new"] = 1
+        prefill = previous.batch({"new": 1}, prefill=True)
+        prefill.amtb_waiting_prefills = 0
+        prefill.seq_lens_np = [32]
+        self.assertEqual(self.publish(controller, prefill, residents, {"long"}).budget, 15)
+        current = previous.batch(residents)
+        current.amtb_waiting_prefills, current.seq_lens_np = 0, [64, 64]
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        # The same request set may be presented in another row order.
+        reordered = previous.batch(dict(reversed(tuple(residents.items()))))
+        reordered.amtb_waiting_prefills, reordered.seq_lens_np = 0, [64, 64]
+        self.assertEqual(self.publish(controller, reordered, residents, residents).budget, 48)
+        controller.hard_budget_limit = 15
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        self.assertEqual(controller._live_peaks, {"long": 48, "new": 48})
+        controller.hard_budget_limit = 48
+        with patch.object(
+            calibration.BudgetProfile,
+            "_choose_with_preference",
+            side_effect=((32, 48), (32, 32), (32, 32)),
+        ):
+            self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+            self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+            self.assertEqual(self.publish(controller, current, residents, residents).budget, 32)
 
     def test_join_keeps_older_publication_and_reuses_only_retired_slot(self):
         controller = budget.ContinuousTreeBudget()
@@ -175,9 +225,10 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 with patch.object(
                     calibration.LoadBand, "matches", autospec=True, side_effect=calibration.LoadBand.matches
                 ) as matches:
+                    self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
                     self.assertEqual(self.publish(controller, current, residents, residents).budget, effective)
-                    self.assertEqual(matches.call_count, 1)
-                self.assertEqual(controller.capacity_fallbacks, int(effective < preferred))
+                    self.assertEqual(matches.call_count, 2)
+                self.assertEqual(controller.capacity_fallbacks, 2 * int(effective < preferred))
 
     def test_unknown_pool_does_not_authorize_growth_and_wrong_consumption_fails(self):
         controller = budget.ContinuousTreeBudget(48)
@@ -420,6 +471,7 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
         decode.seq_lens_np = [64]
         decode.amtb_waiting_prefills = 0
         with patch.object(runtime.subprocess, "run", side_effect=AssertionError("No online topology read")):
+            self.assertEqual(self_test.publish(controller, decode, {"long": 0}, ("long",)).budget, 15)
             self.assertEqual(self_test.publish(controller, decode, {"long": 0}, ("long",)).budget, 32)
 
 
