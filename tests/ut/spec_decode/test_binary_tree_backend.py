@@ -364,9 +364,10 @@ class TestBinaryTreeBackend(unittest.TestCase):
             self.assertFalse((args.output / "profile.json").exists())
 
     def test_new_kernel_bytes_are_part_of_deployment_identity(self):
-        source = (TREE / "runtime_profile.py").read_text()
-        self.assertIn('"ops/triton/spec_decode/tree/fixed_binary_bfs.py"', source)
-        self.assertIn('"ops/triton/spec_decode/tree/mega_tree.py"', source)
+        F.TestDeploymentIdentity.setUpClass()
+        sources = F.TestDeploymentIdentity.runtime.backend_source_files(TREE)
+        for name in ("fixed_binary_bfs.py", "mega_tree.py", "greedy_reject.py", "state_commit.py"):
+            self.assertIn(ROOT / "vllm_ascend/ops/triton/spec_decode/tree" / name, sources)
         kernel = ast.parse((ROOT / "vllm_ascend/ops/triton/spec_decode/tree/fixed_binary_bfs.py").read_text())
         build = next(node for node in kernel.body if isinstance(node, ast.ClassDef)).body[-1]
         names = {node.attr for node in ast.walk(build) if isinstance(node, ast.Attribute)}

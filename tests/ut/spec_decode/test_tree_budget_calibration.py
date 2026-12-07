@@ -195,6 +195,72 @@ class TestTreeBudgetCalibration(unittest.TestCase):
             C.calibrate_profile(identity(), C.megatree_capabilities(48), overlap, rows, fallback_budget=15)
 
 
+class TestDeploymentIdentity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        filename = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/runtime_profile.py"
+        spec = importlib.util.spec_from_file_location("_tree_deployment_identity_cpu", filename)
+        cls.runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.runtime)
+
+    def test_inventory_covers_production_tree_kernels_and_recurrent_state(self):
+        tree = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree"
+        paths = self.runtime.backend_source_files(tree)
+        kernels = _ROOT / "vllm_ascend/ops/triton/spec_decode/tree"
+        self.assertEqual({path for path in paths if path.parent == kernels}, set(kernels.glob("*.py")))
+        self.assertIn(_ROOT / "vllm_ascend/worker/v2/model_states/tree_mamba_hybrid.py", paths)
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertTrue(all(path.is_file() for path in paths))
+
+    def test_single_kernel_or_state_change_rejects_an_existing_profile(self):
+        tree = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree"
+        actual_root = tree.parents[3]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "vllm_ascend"
+            for original in self.runtime.backend_source_files(tree):
+                copied = root / original.relative_to(actual_root)
+                copied.parent.mkdir(parents=True, exist_ok=True)
+                copied.write_bytes(original.read_bytes())
+            copied_tree = root / tree.relative_to(actual_root)
+            paths = self.runtime.backend_source_files(copied_tree)
+            baseline = self.runtime.source_digest(paths)
+            configured = identity()
+            configured["backend_revision"] = baseline
+            bands, rows = fixtures()
+            profile, _ = C.calibrate_profile(configured, C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+            C.BudgetProfile.from_dict(profile.to_dict(), configured, profile.capabilities)
+            changed_files = [path for path in paths if path.parent.name == "tree" and "/ops/" in str(path)]
+            changed_files.append(root / "worker/v2/model_states/tree_mamba_hybrid.py")
+            for changed in changed_files:
+                with self.subTest(changed=changed.relative_to(root)):
+                    content = changed.read_bytes()
+                    changed.write_bytes(content + b"\n# CPU fixture: one production file changed.\n")
+                    actual = copy.deepcopy(configured)
+                    actual["backend_revision"] = self.runtime.source_digest(paths)
+                    self.assertNotEqual(actual["backend_revision"], baseline)
+                    with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                        C.BudgetProfile.from_dict(profile.to_dict(), actual, profile.capabilities)
+                    changed.write_bytes(content)
+            unrelated = root / "unrelated.py"
+            unrelated.write_text("Not a production tree dependency.\n")
+            self.assertEqual(self.runtime.source_digest(self.runtime.backend_source_files(copied_tree)), baseline)
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("Hot-path source scan")):
+                self.assertEqual(profile.choose(4, False, 512, (15, 32)), 32)
+
+    def test_configured_model_identity_binds_configuration_and_explicit_revision(self):
+        contents = {"architecture": "unit-model", "width": 256}
+        model = SimpleNamespace(
+            model="unit-release-directory", revision=None, hf_config=SimpleNamespace(to_dict=lambda: contents)
+        )
+        baseline = self.runtime._model_identity(model)
+        self.assertEqual(baseline, self.runtime._model_identity(model))
+        model.revision = "explicit-immutable-release"
+        self.assertNotEqual(baseline, self.runtime._model_identity(model))
+        model.revision = None
+        contents["width"] = 512
+        self.assertNotEqual(baseline, self.runtime._model_identity(model))
+
+
 class TestCalibrationCollector(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

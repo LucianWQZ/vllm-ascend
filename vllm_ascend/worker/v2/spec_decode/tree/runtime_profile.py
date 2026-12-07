@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Discover a deployment identity once, before an AMTB service becomes ready.
 
-This verifies the currently implemented TP2/SIO MegaTree lane. It neither
+This verifies the currently implemented TP2/SIO tree lane. It neither
 hashes large weights nor infers online load from a cached hardware snapshot.
 File and topology reads belong to deployment preparation, never a proposal.
 """
@@ -57,6 +57,11 @@ def validate_sio_topology(text: str, visible: str, tp: int) -> str:
 
 
 def _model_identity(config) -> str:
+    """Bind configured path, revision and HF config, not weight-file contents.
+
+    Local deployment assets must remain immutable under this identity. A new
+    weight release needs a versioned path or explicit revision and calibration.
+    """
     payload = {
         "model": config.model,
         "revision": config.revision,
@@ -75,6 +80,38 @@ def _cann_version() -> str:
     return values["version"] + "/" + values["innerversion"]
 
 
+def backend_source_files(tree: Path) -> tuple[Path, ...]:
+    """Bind production tree kernels/state once at startup, never per proposal."""
+    ascend_root = tree.parents[3]
+    # These are the actual Python packages selected by the worker. Reading
+    # source bytes avoids importing scheduler/allocator owners into a worker
+    # merely to discover their implementation identity.
+    return (
+        tuple(sorted(tree.glob("*.py")))
+        + tuple(sorted((ascend_root / "ops/triton/spec_decode/tree").glob("*.py")))
+        + tuple(
+            ascend_root / path
+            for path in (
+                "core/amtb_reservation.py",
+                "core/tree_scheduler.py",
+                "core/tree_prefill.py",
+                "worker/v2/model_runner.py",
+                "worker/v2/input_batch.py",
+                "worker/v2/states.py",
+                "worker/v2/attn_utils.py",
+                "worker/v2/model_states/tree_mamba_hybrid.py",
+                "worker/v2/spec_decode/dflash/speculator.py",
+                "patch/platform/patch_mamba_manager.py",
+                "ops/triton/spec_decode/fused_spec_prep.py",
+                "ops/gdn.py",
+                "ops/gdn_attn_builder.py",
+                "ops/gdn_tree_triton.py",
+                "attention/attention_v1.py",
+            )
+        )
+    )
+
+
 def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
     # Worker-isolated imports: no SDK initialization in the host-only parser.
     import torch
@@ -83,33 +120,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
     import vllm
 
     config = vllm_config
-    tree = Path(__file__).resolve().parent
-    ascend_root = tree.parents[3]
-    # These are the actual Python packages selected by the worker. Reading
-    # source bytes avoids importing scheduler/allocator owners into a worker
-    # merely to discover their implementation identity.
-    backend_files = tuple(sorted(tree.glob("*.py"))) + tuple(
-        ascend_root / path
-        for path in (
-            "core/amtb_reservation.py",
-            "core/tree_scheduler.py",
-            "core/tree_prefill.py",
-            "worker/v2/model_runner.py",
-            "worker/v2/input_batch.py",
-            "worker/v2/states.py",
-            "worker/v2/attn_utils.py",
-            "worker/v2/spec_decode/dflash/speculator.py",
-            "patch/platform/patch_mamba_manager.py",
-            "ops/triton/spec_decode/tree/adaptive_tree.py",
-            "ops/triton/spec_decode/tree/mega_tree.py",
-            "ops/triton/spec_decode/tree/fixed_binary_bfs.py",
-            "ops/triton/spec_decode/fused_spec_prep.py",
-            "ops/gdn.py",
-            "ops/gdn_attn_builder.py",
-            "ops/gdn_tree_triton.py",
-            "attention/attention_v1.py",
-        )
-    )
+    backend_files = backend_source_files(Path(__file__).resolve().parent)
     core_root = Path(vllm.__file__).resolve().parent
     core_files = tuple(
         core_root / path

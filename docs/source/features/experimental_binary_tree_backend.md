@@ -1,9 +1,11 @@
 # Experimental fixed binary tree backend
 
 This DEV backend constructs a different DFlash2 tree with a fixed binary
-topology and breadth-first node order. It has **no device, complete-output or
-performance qualification yet**. The default remains MegaTree Best-first;
-native OFF continues to use the original MegaTree budget.
+topology and breadth-first node order. The real-device field fixture passed
+at source `710332ebe9e09365a598acddbdfa9c977ecf64b5` for R1/2/8 and N24→15→24
+buffer reuse. **Complete-output/state and performance qualification remain
+pending.** The default remains MegaTree Best-first; native OFF continues to
+use the original MegaTree budget.
 
 For node IDs including root0, non-root node `i` has parent `(i-1)//2`.
 The two children use local conditional candidate ranks0 and1. The parent is
@@ -37,8 +39,11 @@ with `"budgets":[15,24]`. Its reference stays actual native MegaTree OFF at
 the requested reference budget. It never relabels binary BFS as native OFF.
 Generated measurement tables record the backend, and the CPU reducer uses
 that description. MegaTree and BFS profiles cannot be exchanged. The new
-kernel and shared scoring kernel are included in deployment source identity;
-profiles produced by the preceding source revision require recalibration.
+kernel, all production tree kernels and the hybrid recurrent model state are
+included in deployment source identity. A single verifier/state kernel change
+invalidates the previous profile. Source hashing runs once at startup, never
+in proposal selection. Profiles from the preceding source revision require
+recalibration; MegaTree measurements cannot be reused as BFS calibration.
 
 Run the actual-device field fixture on an assigned Ascend device:
 

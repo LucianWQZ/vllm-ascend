@@ -186,6 +186,24 @@ use integer units and include `max_model_len`, `max_num_seqs` and the customer's
 hard `max_tree_budget`. Current free pages and request peaks are live state,
 and must not be placed in this deployment identity.
 
+The startup source revision hashes the production tree Python modules, all
+Python kernels in `ops/triton/spec_decode/tree`, the hybrid recurrent model
+state and the named scheduler/runner/attention dependencies. Changes to a
+verifier, state commit or tree kernel invalidate an earlier profile even when
+the builder itself is unchanged. This reads small source files once per worker
+at startup; online selection performs no file scan or hash.
+
+`configured-model-sha256` hashes the actual configured model path, explicit
+revision and Hugging Face configuration. It is a configuration identity, not
+a hash of weight contents. Local model directories must represent immutable,
+validated releases. Replacing weights in place while retaining the same path,
+revision and configuration is not detected. Use new versioned `--model` and
+`--draft` paths and recalibrate after a weight release. An embedding deployment
+can instead update the target `revision` and draft `speculative_config.revision`
+along with its validated asset; the supplied runner accepts model paths and
+does not expose revision arguments. An arbitrary revision label alone does
+not verify that the intended weight bytes were loaded.
+
 ```python
 caps = megatree_capabilities(storage_capacity)
 profile = BudgetProfile.load(profile_path, deployment_identity, caps)
