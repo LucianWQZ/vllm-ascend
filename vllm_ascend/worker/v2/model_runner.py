@@ -1155,6 +1155,7 @@ class NPUModelRunner(GPUModelRunner):
             # TODO: only populated for R-SWA (not supported yet).
             prompt_lens=prompt_lens,
             # extra attributes for ascend npus.
+            amtb_waiting_prefills=getattr(scheduler_output, "amtb_waiting_prefills", None),
             seq_lens_np=self.input_buffers.seq_lens_np,
             seq_lens_host_exact=(
                 self.tree_shape is not None

@@ -95,6 +95,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "core/tree_scheduler.py",
             "core/tree_prefill.py",
             "worker/v2/model_runner.py",
+            "worker/v2/input_batch.py",
             "worker/v2/states.py",
             "worker/v2/attn_utils.py",
             "worker/v2/spec_decode/dflash/speculator.py",
@@ -112,11 +113,17 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
         core_root / path
         for path in (
             "v1/core/sched/scheduler.py",
+            "v1/core/sched/output.py",
             "v1/core/kv_cache_manager.py",
             "v1/core/single_type_kv_cache_manager.py",
             "v1/core/kv_cache_coordinator.py",
             "v1/core/kv_cache_planning.py",
             "v1/worker/gpu/model_runner.py",
+            "v1/worker/gpu/input_batch.py",
+            "v1/worker/worker_base.py",
+            "v1/executor/multiproc_executor.py",
+            "distributed/device_communicators/shm_broadcast.py",
+            "distributed/device_communicators/shm_tensor_arena.py",
             "v1/worker/gpu/spec_decode/utils.py",
         )
     )

@@ -36,6 +36,69 @@ class TestContinuousTreeBudget(unittest.TestCase):
         controller.publish(current, residents, skipped=False)
         return decision
 
+    def calibrated_waiting_case(self):
+        fixture = load("_waiting_calibration_fixture", ROOT / "tests/ut/spec_decode/test_tree_budget_calibration.py")
+        controller = budget.ContinuousTreeBudget()
+        controller.configure_capacity(2176)
+        bands = (calibration.LoadBand("small", 1, 4, 2048), calibration.LoadBand("large", 5, 8, 2048))
+        measurements = [
+            calibration.BudgetMeasurement(
+                band.name, n, "same-input", 1.0 if n == preferred else 2.0, 160, 8, 8, True, rows, n, 48
+            )
+            for band, rows, preferred in ((bands[0], 4, 48), (bands[1], 8, 15))
+            for n in (15, 48)
+        ]
+        identity = fixture.identity()
+        identity["resource_limits"]["num_blocks"] = 2176
+        controller.profile, _ = calibration.calibrate_profile(
+            identity, calibration.megatree_capabilities(48), bands, measurements, fallback_budget=15
+        )
+        residents = {"long": 0}
+        self.publish(controller, previous.batch(residents, prefill=True), residents)
+        current = previous.batch(residents)
+        current.seq_lens_np = [64]
+        return controller, current, residents
+
+    def test_actual_waiting_and_unknown_use_fallback_without_releasing_peaks(self):
+        for waiting in (0, 1, 7, None, "missing"):
+            with self.subTest(waiting=waiting):
+                controller, current, residents = self.calibrated_waiting_case()
+                if waiting != "missing":
+                    current.amtb_waiting_prefills = waiting
+                decision = self.publish(controller, current, residents, residents)
+                self.assertEqual(decision.budget, 48 if waiting == 0 else 15)
+                self.assertEqual(controller.capacity_fallbacks, 0)
+                self.assertEqual(controller.proposal_transitions[-1][-1], None if waiting == "missing" else waiting)
+        controller, current, residents = self.calibrated_waiting_case()
+        current.amtb_waiting_prefills = 0
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 48)
+        unknown = previous.batch(residents)
+        unknown.seq_lens_np = [64]
+        self.assertEqual(self.publish(controller, unknown, residents, residents).budget, 15)
+        self.assertIsNone(controller.proposal_transitions[-1][-1])
+        current.amtb_waiting_prefills = 1
+        self.assertEqual(self.publish(controller, current, residents, residents).budget, 15)
+        self.assertEqual(controller._live_peaks, {"long": 48})
+        controller.feasible_budgets = lambda request_ids: ()
+        with self.assertRaisesRegex(RuntimeError, "No legal resident budget"):
+            controller.begin(current, residents, set(), set(residents))
+
+    def test_invalid_waiting_rejected_and_fixed_controls_ignore_valid_pressure(self):
+        for waiting in (True, -1, 1.0, "1"):
+            with self.subTest(waiting=waiting):
+                controller, current, residents = self.calibrated_waiting_case()
+                current.amtb_waiting_prefills = waiting
+                with self.assertRaisesRegex(RuntimeError, "waiting-prefill"):
+                    controller.begin(current, residents, set(), set(residents))
+        for waiting in (None, 0, 1, 7):
+            with self.subTest(fixed_waiting=waiting):
+                current = previous.batch({"long": 0})
+                current.amtb_waiting_prefills = waiting
+                fixed = budget.ContinuousTreeBudget(48)
+                fixed.configure_capacity(2176)
+                self.publish(fixed, previous.batch({"long": 0}, prefill=True), {"long": 0})
+                self.assertEqual(self.publish(fixed, current, {"long": 0}, {"long"}).budget, 48)
+
     def test_join_keeps_older_publication_and_reuses_only_retired_slot(self):
         controller = budget.ContinuousTreeBudget()
         self.publish(controller, previous.batch({"long": 0}, prefill=True), {"long": 0})
@@ -108,6 +171,7 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 self.assertEqual(controller.capacity_fallbacks, 0)
                 current = previous.batch(residents)
                 current.seq_lens_np = [64] * 8
+                current.amtb_waiting_prefills = 0
                 with patch.object(
                     calibration.LoadBand, "matches", autospec=True, side_effect=calibration.LoadBand.matches
                 ) as matches:
@@ -303,8 +367,21 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
             patch.dict(runtime.os.environ, {"ASCEND_RT_VISIBLE_DEVICES": "14,15"}),
             patch.object(runtime.subprocess, "run", return_value=SimpleNamespace(stdout=topology)) as probe,
             patch.object(runtime, "_cann_version", return_value="9.1.0/actual-build"),
+            patch.object(runtime, "source_digest", wraps=runtime.source_digest) as hashes,
         ):
             identity = runtime.discover_deployment_identity(config, SimpleNamespace(num_blocks=2025), "npu:0")
+            backend_files, core_files = (set(call.args[0]) for call in hashes.call_args_list[:2])
+            self.assertIn(ROOT / "vllm_ascend/worker/v2/input_batch.py", backend_files)
+            core_root = Path(modules["vllm"].__file__).parent
+            for path in (
+                "v1/core/sched/output.py",
+                "v1/worker/gpu/input_batch.py",
+                "v1/worker/worker_base.py",
+                "v1/executor/multiproc_executor.py",
+                "distributed/device_communicators/shm_broadcast.py",
+                "distributed/device_communicators/shm_tensor_arena.py",
+            ):
+                self.assertIn(core_root / path, core_files)
             self.assertEqual(
                 identity["resource_limits"],
                 dict(max_tree_budget=48, max_model_len=2048, max_num_seqs=4, num_blocks=2025),
@@ -341,6 +418,7 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
         self.assertEqual(self_test.publish(controller, current, {"long": 0}).budget, 15)
         decode = previous.batch({"long": 0})
         decode.seq_lens_np = [64]
+        decode.amtb_waiting_prefills = 0
         with patch.object(runtime.subprocess, "run", side_effect=AssertionError("No online topology read")):
             self.assertEqual(self_test.publish(controller, decode, {"long": 0}, ("long",)).budget, 32)
 

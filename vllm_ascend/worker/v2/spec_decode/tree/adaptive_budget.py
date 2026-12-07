@@ -227,6 +227,11 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         rows, prefill = batch.num_reqs, batch.has_prefill
         self._require(type(rows) is int and 1 <= rows <= self.max_requests, "Invalid proposal request count")
         self._require(type(prefill) is bool, "Missing actual host prefill flag")
+        waiting_prefills = getattr(batch, "amtb_waiting_prefills", None)
+        self._require(
+            waiting_prefills is None or type(waiting_prefills) is int and waiting_prefills >= 0,
+            "Invalid host waiting-prefill snapshot",
+        )
         self._require(
             type(batch.num_tokens) is int
             and batch.num_tokens > 0
@@ -285,7 +290,14 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             legal = tuple(n for n in feasible if n <= preferred)
             budget = max(legal) if legal else None
         else:
-            budget, preferred = self.profile._choose_with_preference(rows, prefill, context, feasible)
+            if waiting_prefills is None:
+                # Unknown queue cannot authorize a measured load rule. Missing
+                # rows in this lookup explicitly selects the profile fallback.
+                budget, preferred = self.profile._choose_with_preference(None, prefill, context, feasible)
+            else:
+                budget, preferred = self.profile._choose_with_preference(
+                    rows, prefill, context, feasible, waiting_prefills=waiting_prefills
+                )
         self._require(budget is not None, "No legal resident budget remains; restart this worker")
         self.capacity_fallbacks += int(not prefill and budget < preferred)
         self.active = BudgetDecision(self.generation, id(batch), request_ids, slots, budget)
@@ -301,7 +313,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         requests = tuple(
             (req, slot, self._request_generations[req][1]) for req, slot in zip(decision.request_ids, decision.slots)
         )
-        shape = decision.budget, bool(batch.has_prefill), requests
+        shape = decision.budget, bool(batch.has_prefill), requests, getattr(batch, "amtb_waiting_prefills", None)
         if shape != self._last_proposal_shape:
             self._last_proposal_shape = shape
             self.proposal_transition_count += 1

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
 import importlib.util
+import pickle
 import sys
 import unittest
 from collections import deque
@@ -205,6 +207,63 @@ class TestTreeFiniteProfile(unittest.TestCase):
         namespace["AdaptiveTreeReservation"] = lambda manager, **options: helper
         scheduler = namespace["TreeScheduler"](context)
         return scheduler, helper, requests, namespace
+
+    def test_continuous_waiting_snapshot_is_post_schedule_and_common_to_off_on(self):
+        for mode in ("OFF", "ON"):
+            with self.subTest(mode=mode):
+                scheduler, _, _, _ = self.make(mode=mode, profile="continuous_v2")
+                result = scheduler.schedule()
+                self.assertEqual(result.amtb_waiting_prefills, 7)
+                scheduler.waiting.pop_request()
+                self.assertEqual((result.amtb_waiting_prefills, len(scheduler.waiting)), (7, 6))
+        scheduler, _, _, _ = self.make(mode="OFF")
+        self.assertFalse(hasattr(scheduler.schedule(), "amtb_waiting_prefills"))
+
+    def test_waiting_survives_scheduler_pickle_and_actual_batch_constructor_keyword(self):
+        output_path = native_sources()[0].with_name("output.py")
+        output = next(
+            node
+            for node in ast.parse(output_path.read_text()).body
+            if isinstance(node, ast.ClassDef) and node.name == "SchedulerOutput"
+        )
+        globals().update(dataclass=dataclasses.dataclass, field=dataclasses.field)
+        compile_module([copy.deepcopy(output)], output_path, globals())
+        packet = globals()["SchedulerOutput"]([], NS(), {}, 0, {}, {}, set(), [])
+        packet.amtb_waiting_prefills = 3
+        received = pickle.loads(pickle.dumps(("execute_model", (packet,), {}, 0), protocol=pickle.HIGHEST_PROTOCOL))[1][
+            0
+        ]
+        runner_path = ROOT / "vllm_ascend/worker/v2/model_runner.py"
+        constructor = next(
+            node
+            for node in ast.walk(ast.parse(runner_path.read_text()))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "AscendInputBatch"
+        )
+        keyword = next((item for item in constructor.keywords if item.arg == "amtb_waiting_prefills"), None)
+        self.assertIsNotNone(keyword, "Runner must explicitly transfer the scheduler snapshot")
+        batch_path = ROOT / "vllm_ascend/worker/v2/input_batch.py"
+        batch = next(
+            node
+            for node in ast.parse(batch_path.read_text()).body
+            if isinstance(node, ast.ClassDef) and node.name == "AscendInputBatch"
+        )
+        # Host-only base: execute the real plugin dataclass and transfer keyword,
+        # without allocating any of its unrelated device input buffers.
+        namespace = dict(
+            __name__=__name__, dataclass=dataclasses.dataclass, InputBatch=object, scheduler_output=received
+        )
+        compile_module([copy.deepcopy(batch)], batch_path, namespace)
+        expression = ast.Expression(
+            ast.Call(func=ast.Name(id="AscendInputBatch", ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword)])
+        )
+        current = eval(compile(ast.fix_missing_locations(expression), str(runner_path), "eval"), namespace)
+        self.assertEqual(current.amtb_waiting_prefills, 3)
+        received.amtb_waiting_prefills = 0
+        self.assertEqual(current.amtb_waiting_prefills, 3)
+        del received.amtb_waiting_prefills
+        unknown = eval(compile(ast.fix_missing_locations(expression), str(runner_path), "eval"), namespace)
+        self.assertIsNone(unknown.amtb_waiting_prefills)
+        self.assertIsNone(namespace["AscendInputBatch"]().amtb_waiting_prefills)
 
     def test_default_off_is_unchanged_and_profile_all_static_capacities_use_common_g3(self):
         scheduler, _, _, _ = self.make(mode="OFF", profile=None)

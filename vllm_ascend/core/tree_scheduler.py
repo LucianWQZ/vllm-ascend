@@ -75,11 +75,15 @@ class TreeScheduler(Scheduler):
                         require(len(self.waiting) == 8, "A new finite8 cohort requires exactly eight waiting requests")
                         self._amtb_cohort_sequence += 1
                         helper.begin_cohort(str(self._amtb_cohort_sequence), tuple(r.request_id for r in self.waiting))
-                return execute_once(
+                output = execute_once(
                     self,
                     lambda scheduler, **options: super(TreeScheduler, scheduler).schedule(**options),
                     throttle_prefills=throttle_prefills,
                 )
+                if self._tree_continuous_profile:
+                    # Remaining queue after this schedule, not a future Target R.
+                    output.amtb_waiting_prefills = len(self.waiting)
+                return output
             except BaseException as exc:
                 self._mark_finite_failure(exc)
                 raise
