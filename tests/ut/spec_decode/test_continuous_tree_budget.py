@@ -284,9 +284,11 @@ class TestContinuousReservations(unittest.TestCase):
     def test_nonzero_watermark_is_rejected_before_install_or_mutation(self):
         kv, original, requests = stock.fixture(self.mamba)
         kv.watermark_blocks = 1
-        with patch.object(stock.reservation, "_native_types", return_value=original._types):
-            with self.assertRaisesRegex(stock.reservation.ReservationError, "zero native watermark"):
-                stock.reservation.AdaptiveTreeReservation(kv, continuous=True)
+        with (
+            patch.object(stock.reservation, "_native_types", return_value=original._types),
+            self.assertRaisesRegex(stock.reservation.ReservationError, "zero native watermark"),
+        ):
+            stock.reservation.AdaptiveTreeReservation(kv, continuous=True)
         self.assertEqual(kv.calls, 0)
         kv.watermark_blocks = 0
         with patch.object(stock.reservation, "_native_types", return_value=original._types):
