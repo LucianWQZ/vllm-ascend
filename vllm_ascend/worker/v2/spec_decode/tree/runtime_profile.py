@@ -11,9 +11,10 @@ import hashlib
 import json
 import os
 import platform
-import re
 import subprocess
 from pathlib import Path
+
+import regex as re
 
 WORKLOAD_SCOPE = "csv-columnmap-v1"
 
