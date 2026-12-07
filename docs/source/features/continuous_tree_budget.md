@@ -75,7 +75,7 @@ an uncalibrated ON configuration is rejected.
 ```text
 TreeSpecConfig(amtb="ON", amtb_profile="continuous_v2")
   -> startup identity/profile checks
-  -> ContinuousTreeBudget.begin: actual R, prefill, live capacity
+  -> ContinuousTreeBudget.begin: actual R, waiting prefills, live capacity
   -> DFlash2MegaTreeBuilder: frozen selection_budget N
   -> native Best-first kernel stops after B=N nodes
   -> TreeDraftTokensHandler: request/slot/publication generation
@@ -100,8 +100,24 @@ The scheduler reserves full context, retained state peaks and published pending
 growth before admission. Lowering N does not free older wide state. Candidate
 budgets respect that ownership, the actual pool and the hard budget cap. Denied
 new allocations leave native state unchanged and allow resident decode progress.
-Waiting-queue pressure is not supplied. Failures after mutation latch the engine;
-switch modes/profiles or recover using a fresh engine.
+The scheduler passes its remaining waiting-prefill count through the existing
+host batch metadata. Positive or unknown waiting pressure selects the profile's
+conservative fallback, allowing narrow requests to enter before residents grow.
+Previously retained wide peaks still require native retirement before reuse.
+Failures after mutation latch the engine; switch modes/profiles or recover using
+a fresh engine.
+
+Calibrated growth requires two consecutive decode proposals with the same live
+request generations and legal preferred action. Prefill, unknown/positive queue
+pressure, or a changed decode set resets confirmation; a smaller legal action
+takes effect immediately. This policy does not delay required capacity reductions
+or reclaim physical state. Fixed diagnostic actions bypass it. Bounded host
+counters report held and confirmed increases without a device readback.
+
+Completed acceptance remains available in the existing per-request speculative
+decoding metrics. The current policy uses the calibrated table and host load and
+capacity signals; it does not search budgets online or change its table from
+acceptance feedback.
 
 ## Reproduce a bounded development replay
 
