@@ -17,6 +17,7 @@ WIDE_BUDGET = 32
 MAX_WIDE_OWNERS = 4
 STORAGE_CAPACITY = 48
 CONTINUOUS_PROFILE = "continuous_v2"
+CONTINUOUS_BUDGETS = (15, 24, 32, 48)
 
 
 def select_budget(rows: int | None, has_prefill: bool | None) -> int:
@@ -193,8 +194,8 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         if type(max_requests) is not int or not 1 <= max_requests <= COHORT_SIZE:
             raise ValueError("Continuous max requests must be in 1..8")
         self.max_requests = max_requests
-        if type(fixed_budget) is not int or fixed_budget not in (15, 32, 48):
-            raise ValueError("Continuous budgets must use supported 15/32/48-node actions")
+        if type(fixed_budget) is not int or fixed_budget not in CONTINUOUS_BUDGETS:
+            raise ValueError("Continuous budgets must use supported 15/24/32/48-node actions")
         self.fixed_budget = fixed_budget
         self._live_slots: dict[str, int] = {}
         self._slot_generations: dict[int, int] = {}
@@ -312,7 +313,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         selected = set(request_ids)
         return tuple(
             n
-            for n in (15, 32, 48)
+            for n in CONTINUOUS_BUDGETS
             if n <= self.hard_budget_limit
             and sum(10 * (max(peak, n if req in selected else 0) + 1) + 16 for req, peak in self._live_peaks.items())
             <= self._total_blocks - 1

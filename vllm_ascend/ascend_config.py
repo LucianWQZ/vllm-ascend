@@ -408,8 +408,8 @@ class TreeSpecConfig:
     candidate_size: Literal[64] = 64
     amtb: Literal["OFF", "ON"] = "OFF"
     amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
-    amtb_fixed_budget: Literal[15, 32, 48] | None = None
-    amtb_max_budget: Literal[15, 32, 48] | None = None
+    amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
+    amtb_max_budget: Literal[15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:

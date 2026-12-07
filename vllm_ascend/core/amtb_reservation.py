@@ -409,8 +409,10 @@ class AdaptiveTreeReservation:
         if not count and request.num_computed_tokens >= request.num_prompt_tokens and num_new_tokens > 1:
             count = PHYSICAL_CAPACITY  # Unknown padding is never a root-only proposal.
         _require(
-            count in ((0, 15, 32, 48) if self._continuous else (0, NARROW_BUDGET, WIDE_BUDGET)),
-            "Only real published 0/15/32 budgets are supported",
+            count in ((0, 15, 24, 32, 48) if self._continuous else (0, NARROW_BUDGET, WIDE_BUDGET)),
+            "Only real published 0/15/24/32/48 budgets are supported"
+            if self._continuous
+            else "Only real published 0/15/32 budgets are supported",
         )
         return count
 
@@ -436,7 +438,7 @@ class AdaptiveTreeReservation:
                 ids = request.spec_token_ids
                 _require(ids is None or type(ids) is list, "Native published proposal list required")
                 count = len(ids or ())
-                _require(count in (0, 15, 32, 48), "Unsupported pending continuous tree length")
+                _require(count in (0, 15, 24, 32, 48), "Unsupported pending continuous tree length")
                 if request.request_id in self._peak:
                     published[request.request_id] = count
             _require(set(published) == set(self._peak), "Live reservation is absent from scheduler running requests")

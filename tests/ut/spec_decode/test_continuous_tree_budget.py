@@ -124,6 +124,62 @@ class TestContinuousTreeBudget(unittest.TestCase):
         self.assertEqual(chain.speculator.adaptive_budget.slot_reuses, 1)
         self.assertEqual(set(chain.scheduler.requests["long"].spec_token_ids), {-1})
 
+    def test_continuous24_reaches_actual_builder_and_keeps_previous_tree_across_join(self):
+        chain = previous._production_chain(profile="continuous_v2", fixed_budget=24)
+        controller = chain.speculator.adaptive_budget
+        controller.configure_capacity(2025)
+        helper = previous.TestActualAdaptivePublication()
+        residents = {"long": 0}
+        helper.step(chain, residents, prefill=True)
+        self.assertEqual(len(helper.consume(chain).draft_token_ids[0]), 15)
+        helper.step(chain, residents)
+        self.assertEqual(len(helper.consume(chain).draft_token_ids[0]), 24)
+        self.assertEqual(chain.kernel.calls[-1][1][10], 24)
+        self.assertEqual(chain.kernel.calls[-1][1][18], 48)
+        old_publication = controller._publications["long"]
+        residents["new"] = 1
+        helper.step(chain, residents, prefill=True, batch_mapping={"new": 1})
+        actual = helper.consume(chain)
+        self.assertEqual(dict(zip(actual.req_ids, map(len, actual.draft_token_ids))), {"long": 24, "new": 15})
+        self.assertEqual(controller._publications["long"], old_publication)
+        consumed = previous.batch(residents, tokens=41)
+        consumed.num_draft_tokens_per_req = [24, 15]
+        controller.observe_consumed(consumed)
+        self.assertEqual([row[-1] for row in controller.last_consumed], [24, 15])
+        # A hard limit remains independent of the physical C48 buffer.
+        controller.hard_budget_limit = 15
+        current, _ = helper.step(chain, residents)
+        self.assertEqual(current.num_reqs, 2)
+        self.assertEqual(chain.kernel.calls[-1][1][10], 15)
+        self.assertEqual(controller._live_peaks["long"], 24)
+        # The new mechanical action does not advertise C32/N24 support.
+        controller.active = budget.BudgetDecision(100, 100, ("long",), (0,), 24)
+        calls = len(chain.kernel.calls)
+        with patch.dict(sys.modules, chain.modules), self.assertRaisesRegex(ValueError, "Unsupported logical"):
+            chain.speculator.tree_builder.build(
+                previous._MetadataTensor((1, 15, 64), "int64"),
+                previous._MetadataTensor((1, 15, 64)),
+                previous._MetadataTensor((1, 15, 256)),
+                previous._MetadataTensor((1,), "int64"),
+                helper.native_layout(1, 32),
+            )
+        self.assertEqual(len(chain.kernel.calls), calls)
+
+    def test_intermediate_budget_is_capacity_constrained_and_unknown_actions_are_rejected(self):
+        controller = budget.ContinuousTreeBudget(32)
+        controller.configure_capacity(2199)
+        residents = {}
+        for slot in range(8):
+            req = f"r{slot}"
+            residents[req] = slot
+            self.publish(controller, previous.batch({req: slot}, prefill=True), residents, set(residents) - {req})
+        self.assertEqual(self.publish(controller, previous.batch(residents), residents, residents).budget, 24)
+        controller.hard_budget_limit = 24
+        self.assertEqual(controller.feasible_budgets(tuple(residents)), (15, 24))
+        for invalid in (0, 16, 23, 25, True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                budget.ContinuousTreeBudget(invalid)
+
 
 class TestRuntimeProfileIdentity(unittest.TestCase):
     def test_physical_pair_requires_actual_bidirectional_sio(self):
@@ -280,6 +336,24 @@ class TestContinuousReservations(unittest.TestCase):
         kv.free(b)
         helper.on_request_finished(b.request_id)
         self.assertIsNotNone(helper.allocate_slots(c, 16))
+
+    def test_pending24_is_counted_and_downshift_does_not_release_peak(self):
+        kv, helper, requests = stock.fixture(self.mamba, pool_size=533, continuous=True)
+        a, b, newcomer = requests[:3]
+        for request in (a, b):
+            helper.allocate_slots(request, 16)
+            request.num_computed_tokens = request.num_prompt_tokens
+            request.spec_token_ids = [-1] * 24
+        helper.observe_publications((a, b))
+        self.assertEqual(helper.receipt()["committed_bound"], 532)
+        calls, free = kv.calls, kv.block_pool.get_num_free_blocks()
+        self.assertIsNone(helper.allocate_slots(newcomer, 16))
+        self.assertEqual((kv.calls, kv.block_pool.get_num_free_blocks()), (calls, free))
+        helper.allocate_slots(a, 25)
+        a.spec_token_ids = [-1] * 15
+        helper.allocate_slots(a, 16)
+        self.assertEqual(helper.receipt()["peak"][a.request_id], 24)
+        self.assertEqual(helper.receipt()["committed_bound"], 532)
 
     def test_nonzero_watermark_is_rejected_before_install_or_mutation(self):
         kv, original, requests = stock.fixture(self.mamba)

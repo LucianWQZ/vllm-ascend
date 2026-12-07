@@ -270,6 +270,7 @@ def build_tree_from_sorted_child_scores(
     *,
     max_width=None,
     selection_budget=None,
+    allow_continuous_budget=False,
 ):
     requests, depth, candidates = candidate_token_ids.shape
     capacity = layout.tokens.shape[1]
@@ -277,7 +278,14 @@ def build_tree_from_sorted_child_scores(
         raise ValueError("selection_budget must be an integer in [1, storage capacity]")
     budget = capacity if selection_budget is None else selection_budget
     if selection_budget is not None:
-        _validate_inputs(candidate_token_ids, sorted_child_log_probs, sorted_child_candidate_slots, layout, budget)
+        _validate_inputs(
+            candidate_token_ids,
+            sorted_child_log_probs,
+            sorted_child_candidate_slots,
+            layout,
+            budget,
+            allow_continuous_budget=allow_continuous_budget,
+        )
         if sorted_child_log_probs.shape[-1] < min(budget, candidates):
             raise ValueError("native sorted child rows must retain at least the logical budget")
     _build_tree_best_first_kernel[(requests,)](
@@ -307,14 +315,17 @@ def build_tree_from_sorted_child_scores(
     return layout
 
 
-def _validate_inputs(ids, values, slots, layout, budget):
+def _validate_inputs(ids, values, slots, layout, budget, *, allow_continuous_budget=False):
     """Validate host metadata only, without reading any device content."""
     if ids.ndim != 3 or ids.shape[1:] != (15, 64) or not 1 <= ids.shape[0] <= 8:
         raise ValueError("AMTB requires an H15/Pool64 proposal with 1..8 requests")
     rows = ids.shape[0]
     capacity = layout.tokens.shape[1]
-    if (budget, capacity) != (24, 24) and (
-        budget not in (15, 32, 48) or capacity not in (15, 32, 48) or budget > capacity
+    intermediate = allow_continuous_budget is True and (budget, capacity) == (24, 48)
+    if (
+        not intermediate
+        and (budget, capacity) != (24, 24)
+        and (budget not in (15, 32, 48) or capacity not in (15, 32, 48) or budget > capacity)
     ):
         raise ValueError("Unsupported logical budget or tree storage capacity")
     if ids.dtype not in (torch.int32, torch.int64) or not ids.is_contiguous():

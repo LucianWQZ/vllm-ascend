@@ -629,6 +629,9 @@ class TestActualAdaptivePublication(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "C48"):
                     validate(cfg, runtime)
             cfg.budget, cfg.amtb_profile, cfg.amtb_fixed_budget = 48, "continuous_v2", 15
+            cfg.amtb_fixed_budget, cfg.amtb_max_budget = 24, 24
+            validate(cfg, runtime)
+            cfg.amtb_fixed_budget, cfg.amtb_max_budget = 15, None
             for limit in (1, 4, 8):
                 runtime.scheduler_config.max_num_seqs = limit
                 validate(cfg, runtime)

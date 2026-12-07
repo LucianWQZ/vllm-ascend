@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import AdaptiveTreeBudget
+from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import AdaptiveTreeBudget, ContinuousTreeBudget
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ class DFlash2MegaTreeBuilder:
     ) -> None:
         self.common_top64 = common_top64
         self.adaptive_budget = adaptive_budget
+        self.allow_continuous_budget = isinstance(adaptive_budget, ContinuousTreeBudget)
         selector = model.model.candidate_selector
         self.predecessor_codebook = selector.predecessor_codebook
         self.successor_codebook = selector.successor_codebook
@@ -74,6 +75,7 @@ class DFlash2MegaTreeBuilder:
                 slots,
                 out,
                 selection_budget=budget,
+                allow_continuous_budget=self.allow_continuous_budget,
             )
             if controller is not None:
                 controller.mark_built(candidate_ids.shape[0], out.tokens.shape[1])
