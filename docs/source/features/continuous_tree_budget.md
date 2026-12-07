@@ -1,0 +1,120 @@
+# Continuous tree budgets: experimental V2
+
+V2 admits replacement requests while older requests decode, reusing native
+scheduling, isolated complete prefills, MegaTree construction, Target verification
+and state commit. Deployment calibration prepares a cached budget table. Real
+calibration and independent performance confirmation remain pending; V1 results
+do not establish a V2 gain.
+
+## Dependencies and scope
+
+This is an increment on [AMTB V1](https://github.com/LucianWQZ/vllm-ascend/pull/2)
+and its [tree runtime prerequisite](https://github.com/LucianWQZ/vllm-ascend/pull/1).
+Its PR base is `feat/amtb-dynamic-tree-v1`. Use public core commit
+`c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15` and the existing
+`patches/amtb/vllm-c410-prefill-isolation.patch`, following the
+[runtime installation guide](tree_speculation.md#install-the-pinned-core) and
+[AMTB installation instructions](adaptive_tree_budgets.md#installation).
+
+The development lane is Ascend A3, Qwen3.8-27B + DFlash2, BF16, TP2, greedy
+single-output text, eager/synchronous execution, context/scheduling limit 2048,
+no chunked prefill or prefix cache, `max_num_seqs` in 1..8, Mamba cache mode
+`none` and ReplaySSM disabled. Graph execution, cancellation, other checkpoints,
+hardware and backends are unqualified.
+
+The quantities are distinct:
+
+| Quantity | Meaning in this implementation |
+| --- | --- |
+| H=15 | DFlash2 proposal depth |
+| Pool64 / Top64 | Candidate lattice and common child selection |
+| B=N | Non-root nodes built and published for verification |
+| C=48 | Physical non-root storage capacity, with 49 root-inclusive state slots |
+| R | Actual requests in the current proposal, independent of client concurrency |
+
+The C48 adapter mechanically permits N15/24/32/48; device qualification is
+separate. Prefills use N15. One selected N applies to the whole current proposal.
+
+## Public switch and lifecycle
+
+`additional_config.tree_spec_config.amtb` defaults to `OFF`. The benchmark also
+defaults to native budget 48 and explicitly selects `amtb_profile="continuous_v2"`
+for shared continuous scheduling. Other OFF callers retain their requested native
+budget. ON requires C48 and either a validated
+`amtb_calibration_profile` or an explicit `amtb_fixed_budget` diagnostic action;
+an uncalibrated ON configuration is rejected.
+
+```text
+TreeSpecConfig(amtb="ON", amtb_profile="continuous_v2")
+  -> startup identity/profile checks
+  -> ContinuousTreeBudget.begin: actual R, prefill, live capacity
+  -> DFlash2MegaTreeBuilder: frozen selection_budget N
+  -> native Best-first kernel stops after B=N nodes
+  -> TreeDraftTokensHandler: request/slot/publication generation
+  -> native scheduler and NPUModelRunner: actual Target consumption
+  -> greedy tree verification and TreeCommitCoordinator.commit
+  -> native request free, followed by reservation/slot retirement
+```
+
+New complete prefills enter at safe scheduling boundaries while older requests
+retain their pending proposal lengths. Publication checks ownership; Target
+preparation checks the consumed count and slot. Native removal permits slot
+reuse with a fresh local generation. There is no drain after each eight requests.
+
+The scheduler reserves full context, retained state peaks and published pending
+growth before admission. Lowering N does not free older wide state. Candidate
+budgets respect that ownership, the actual pool and the hard budget cap. Denied
+new allocations leave native state unchanged and allow resident decode progress.
+Waiting-queue pressure is not supplied. Failures after mutation latch the engine;
+switch modes/profiles or recover using a fresh engine.
+
+## Reproduce a bounded development replay
+
+From the prepared plugin checkout, supply validated model paths and an available
+TP2 pair using the normal launch environment. Output directories must be new.
+
+```bash
+python benchmarks/amtb/prepare_continuous.py --generate --preset smoke \
+  --model /path/to/Qwen3.8-27B --draft /path/to/Qwen3.8-27B-DFlash2 \
+  --output continuous-dev
+
+python benchmarks/amtb/run_continuous.py \
+  --model /path/to/Qwen3.8-27B --draft /path/to/Qwen3.8-27B-DFlash2 \
+  --load-plan continuous-dev/load_plan_closed_m8.json \
+  --warmup-file continuous-dev/warmup_requests.json --warmup-requests 8 \
+  --max-num-seqs 8 --context 2048 --output continuous-off \
+  --amtb OFF --native-budget 48
+```
+
+CPU-only preparation generates 16 measured requests plus eight independent
+warmups (`smoke`), or 64 plus eight (`measure`). Omitting `--generate` creates
+no files. These are DEV/demo inputs. The runner prints a plan until `--run` is
+added. For a fixed diagnostic, use a fresh output directory, replace
+`--amtb OFF` with `--amtb ON`, and add `--fixed-budget 15`; retain
+`--native-budget 48`. For calibrated ON,
+use `--amtb ON --calibration-profile profile.json` without `--fixed-budget`.
+[Calibration instructions](adaptive_tree_budget_calibration.md) explain bounded
+collection, full-output qualification, profile generation and startup reuse.
+
+Closed-loop replay immediately replaces finished requests up to client
+concurrency. `load_plan_open_m8.json` uses frozen absolute stable/burst/recovery
+arrivals independent of completion. Custom replay accepts `--requests` with an
+ordered `--arrivals` list of `{"group": "request-id", "at_s": 0.0}` entries.
+The m4 plans use four request slots with the same backend/context, a separate
+resource condition. They do not qualify different context strata.
+`--target-only` constructs AR without a drafter/tree; device qualification is pending.
+
+## Validation and interpretation
+
+The runner retains every request, full IDs/text, EOS/finish reasons, independent
+CSV oracles, proposal/consumption counters and both TP retirement/drain checks.
+Hot service time includes rendering/enqueue through final delivery and TP drain.
+Cold loading, warmup and calibration costs are separate. Client chunk overlap
+does not establish per-token latency or worker lifecycle correctness.
+
+Development device checks exercised replacement, slot reuse and constrained fixed
+actions. Calibrated-policy acceptance remains pending. Compare fresh OFF/ON
+services with identical source, input/arrivals, capacity, mode and timing; retain
+failures and check full IDs/EOS. Report complete-service throughput/latency and
+best-static comparisons separately. Independent services, real profile
+reuse/invalidation and performance evidence remain required before merge readiness.
