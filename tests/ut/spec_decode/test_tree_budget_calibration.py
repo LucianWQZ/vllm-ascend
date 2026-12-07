@@ -228,6 +228,15 @@ class TestCalibrationCollector(unittest.TestCase):
                 args.max_model_loads = 4
                 with self.assertRaisesRegex(ValueError, "model-load bound"):
                     self.collector.collect(args)
+                args.max_model_loads = 5
+                plan["context"] = 1024
+                plan["loads"][0]["band"]["max_context"] = 1024
+                filename.write_text(json.dumps(plan))
+                for run in (False, True):
+                    args.run = run
+                    with self.subTest(run=run), self.assertRaisesRegex(ValueError, "context2048"):
+                        self.collector.collect(args)
+                self.assertFalse(args.output.exists())
 
     def test_strict_ids_and_eos_are_separate_from_csv_answer(self):
         oracle = self.collector.common.oracle_module()

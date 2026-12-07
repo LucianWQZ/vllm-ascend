@@ -179,7 +179,7 @@ def collect(args):
     plan = read(args.plan)
     caps = module.megatree_capabilities(48)
     require(
-        type(plan["context"]) is int and 1 <= plan["context"] <= 2048,
+        type(plan["context"]) is int and plan["context"] == 2048,
         "The current continuous interface is limited to context2048",
     )
     require(
