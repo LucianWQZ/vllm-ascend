@@ -316,7 +316,9 @@ def load_arm(path, mode, input_root, reference):
         cold_load_and_ready_s=raw["cold_load_and_ready_s"],
         native_capacity=capacity,
         sources=raw["loaded_source_identity"],
-        action_configuration={k: args.get(k) for k in ("fixed_budget", "calibration_profile", "hard_budget_cap")},
+        action_configuration={
+            k: args.get(k) for k in ("tree_backend", "fixed_budget", "calibration_profile", "hard_budget_cap")
+        },
     )
 
 

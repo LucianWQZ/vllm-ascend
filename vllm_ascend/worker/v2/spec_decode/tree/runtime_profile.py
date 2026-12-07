@@ -101,6 +101,8 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "worker/v2/spec_decode/dflash/speculator.py",
             "patch/platform/patch_mamba_manager.py",
             "ops/triton/spec_decode/tree/adaptive_tree.py",
+            "ops/triton/spec_decode/tree/mega_tree.py",
+            "ops/triton/spec_decode/tree/fixed_binary_bfs.py",
             "ops/triton/spec_decode/fused_spec_prep.py",
             "ops/gdn.py",
             "ops/gdn_attn_builder.py",

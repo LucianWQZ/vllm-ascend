@@ -336,7 +336,8 @@ def decoding_options(args, config):
             args.amtb == "OFF"
             and args.fixed_budget is None
             and not args.calibration_profile
-            and args.hard_budget_cap is None,
+            and args.hard_budget_cap is None
+            and getattr(args, "tree_backend", "megatree") == "megatree",
             "Target-only decoding cannot enable tree controls",
         )
         return {"speculative_config": None, "additional_config": {}}
@@ -362,6 +363,49 @@ def cache_options(args):
     blocks = getattr(args, "num_gpu_blocks", None)
     common.require(blocks is None or type(blocks) is int and blocks > 0, "Positive integer state-pool limit required")
     return {} if blocks is None else {"num_gpu_blocks_override": blocks}
+
+
+def backend_module():
+    # Reuse the source-local host reducer loader even when imported by a test
+    # without the benchmark directory on sys.path. This imports no NPU module.
+    return common.oracle_module("calibrate_budgets.py").calibration_module()
+
+
+def tree_configuration(args):
+    """Resolve one real backend before construction; OFF retains native MegaTree."""
+    backend = backend_module().tree_backend(getattr(args, "tree_backend", "megatree"))
+    config = dict(
+        budget=args.native_budget,
+        candidate_size=64,
+        backend=backend.name,
+        amtb=args.amtb,
+        amtb_profile=args.amtb_profile,
+    )
+    if backend.experimental:
+        caps = backend.capabilities(args.native_budget)
+        common.require(
+            args.amtb == "ON" and args.amtb_profile == "continuous_v2",
+            "Experimental binary BFS requires continuous AMTB ON; OFF stays native MegaTree",
+        )
+        if args.fixed_budget is not None:
+            caps.plan(args.fixed_budget)
+    if args.fixed_budget is not None:
+        config["amtb_fixed_budget"] = args.fixed_budget
+    if args.calibration_profile:
+        config["amtb_calibration_profile"] = common.read(args.calibration_profile)
+    if args.hard_budget_cap is not None:
+        config["amtb_max_budget"] = args.hard_budget_cap
+    return config
+
+
+def backend_source_files():
+    """Audit the same checkout's supported builders in every tree arm.
+
+    The actually loaded builder is still audited separately. An unexpected
+    worker source therefore remains an additional file, not a substituted one.
+    """
+    tree = Path(__file__).resolve().parents[2] / "vllm_ascend/worker/v2/spec_decode/tree"
+    return tuple(tree / backend.builder_source for backend in backend_module().TREE_BACKENDS)
 
 
 def execute(args):
@@ -394,13 +438,7 @@ def execute(args):
     status_rpc = "target_only_status" if args.target_only else common.RPC
     # OFF uses the requested native default; it is not silently changed to48.
     preparation = time.perf_counter()
-    config = {"budget": args.native_budget, "candidate_size": 64, "amtb": args.amtb, "amtb_profile": args.amtb_profile}
-    if args.fixed_budget is not None:
-        config["amtb_fixed_budget"] = args.fixed_budget
-    if args.calibration_profile:
-        config["amtb_calibration_profile"] = common.read(args.calibration_profile)
-    if args.hard_budget_cap is not None:
-        config["amtb_max_budget"] = args.hard_budget_cap
+    config = tree_configuration(args)
     decoding = decoding_options(args, config)
     raw["deployment_configuration_prepare_s"] = time.perf_counter() - preparation
     cold = time.perf_counter()
@@ -425,12 +463,18 @@ def execute(args):
     try:
         loaded = llm.collective_rpc(status_rpc, timeout=30, kwargs={"synchronize": False})
         raw["loaded_worker_identity"] = loaded
+        if not args.target_only:
+            backend = backend_module().tree_backend(args.tree_backend)
+            for worker in loaded:
+                backend.validate_worker(worker)
         source_keys = (
             ("loaded_runner_source", "loaded_sampler_source", "loaded_handler_source")
             if args.target_only
             else ("loaded_speculator_source", "loaded_builder_source", "loaded_handler_source")
         )
-        raw["loaded_source_identity"] = common.source_identity(loaded, source_keys=source_keys)
+        raw["loaded_source_identity"] = common.source_identity(
+            loaded, source_keys=source_keys, additional_files=() if args.target_only else backend_source_files()
+        )
         tokenizer = llm.get_tokenizer()
         eos_identity = {
             "renderer": llm.renderer.get_eos_token_id(),
@@ -493,6 +537,12 @@ def main(argv=None):
     parser.add_argument("--load-plan", help="Calibration list of {label, requests, concurrency, arrivals?}")
     parser.add_argument("--output")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
+    parser.add_argument(
+        "--tree-backend",
+        choices=tuple(backend.name for backend in backend_module().TREE_BACKENDS),
+        default="megatree",
+        help="Experimental binary BFS has no device/performance qualification until separately validated",
+    )
     parser.add_argument("--target-only", action="store_true", help="Auxiliary AR reference; no drafter or tree")
     parser.add_argument("--amtb-profile", default="continuous_v2", help="Must match an actually implemented controller")
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)

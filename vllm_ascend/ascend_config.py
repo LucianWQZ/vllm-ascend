@@ -406,6 +406,7 @@ class TreeSpecConfig:
 
     budget: int = Field(ge=1, le=128, strict=True)
     candidate_size: Literal[64] = 64
+    backend: Literal["megatree", "fixed_binary_bfs"] = "megatree"
     amtb: Literal["OFF", "ON"] = "OFF"
     amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
     amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
@@ -413,6 +414,15 @@ class TreeSpecConfig:
     amtb_calibration_profile: dict[str, Any] | None = None
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
+        if getattr(self, "backend", "megatree") != "megatree":
+            from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import tree_backend
+
+            backend = tree_backend(self.backend)
+            caps = backend.capabilities(self.budget)
+            if self.amtb != "ON" or self.amtb_profile != "continuous_v2":
+                raise ValueError("Experimental binary BFS requires continuous AMTB ON; native OFF stays MegaTree")
+            if self.amtb_fixed_budget is not None:
+                caps.plan(self.amtb_fixed_budget)
         if not vllm_config.use_v2_model_runner:
             raise ValueError("MegaTree requires Model Runner V2")
         spec = vllm_config.speculative_config

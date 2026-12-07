@@ -124,7 +124,10 @@ def identity(llm, role):
 
 
 def source_identity(
-    worker_rows, *, source_keys=("loaded_speculator_source", "loaded_builder_source", "loaded_handler_source")
+    worker_rows,
+    *,
+    source_keys=("loaded_speculator_source", "loaded_builder_source", "loaded_handler_source"),
+    additional_files=(),
 ):
     """Offline identity audit, once before warmup; never a per-step hash."""
     import vllm
@@ -132,6 +135,7 @@ def source_identity(
     import vllm_ascend
 
     files = {str(vllm.__file__), str(vllm_ascend.__file__)}
+    files.update(str(filename) for filename in additional_files)
     for row in worker_rows:
         files.update(row[key] for key in source_keys)
     result = []

@@ -38,7 +38,7 @@ def main():
     data = json.loads(args.measurements.read_text())
     profile, report = module.calibrate_profile(
         data["identity"],
-        module.megatree_capabilities(data["storage_capacity"]),
+        module.tree_backend(data.get("backend", "megatree")).capabilities(data["storage_capacity"]),
         [module.LoadBand(**row) for row in data["bands"]],
         [module.BudgetMeasurement(**row) for row in data["measurements"]],
         fallback_budget=data["fallback_budget"],

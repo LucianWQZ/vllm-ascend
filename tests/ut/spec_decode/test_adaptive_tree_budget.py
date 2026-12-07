@@ -20,6 +20,12 @@ _BUDGET = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = _BUDGET
 _SPEC.loader.exec_module(_BUDGET)
 AdaptiveTreeBudget, select_budget = _BUDGET.AdaptiveTreeBudget, _BUDGET.select_budget
+_CAP_SPEC = importlib.util.spec_from_file_location(
+    "_native_tree_backend_cpu", _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/calibration_profile.py"
+)
+_CAPABILITIES = importlib.util.module_from_spec(_CAP_SPEC)
+sys.modules[_CAP_SPEC.name] = _CAPABILITIES
+_CAP_SPEC.loader.exec_module(_CAPABILITIES)
 
 
 def batch(mapping, *, prefill=False, tokens=None):
@@ -281,6 +287,7 @@ def _production_chain(mode="ON", profile="finite8_15_32_v1", fixed_budget=15):
         "AdaptiveTreeBudget": AdaptiveTreeBudget,
         "CONTINUOUS_PROFILE": _BUDGET.CONTINUOUS_PROFILE,
         "ContinuousTreeBudget": _BUDGET.ContinuousTreeBudget,
+        "tree_backend": _CAPABILITIES.tree_backend,
         "logger": Mock(),
         "TreeLayout": lambda **fields: SimpleNamespace(**fields),
         "TreeGraphStats": Mock,

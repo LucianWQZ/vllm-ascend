@@ -63,7 +63,7 @@ def _identity_json(identity: Mapping) -> str:
 
 @dataclass(frozen=True)
 class BudgetPlan:
-    """B=N for the currently supported early-stopping Best-first backend."""
+    """B=N for the direct builders; physical C and draft horizon stay separate."""
 
     build_budget: int
     verify_budget: int
@@ -98,15 +98,79 @@ def megatree_capabilities(storage_capacity: int) -> BackendCapabilities:
     15/32 layout, while native C24 only permits its fixed N24 path.
     A new backend must provide its own capabilities and device evidence.
     """
-    if type(storage_capacity) is not int or storage_capacity not in (15, 24, 32, 48):
-        raise ValueError("Unsupported MegaTree storage capacity")
-    budgets = {
-        15: (15,),
-        24: (24,),
-        32: (15, 32),
-        48: (15, 24, 32, 48),
-    }[storage_capacity]
-    return BackendCapabilities("dflash2-megatree-top64-v1", budgets, storage_capacity, 15, 64, 64, 8)
+    return tree_backend().capabilities(storage_capacity)
+
+
+@dataclass(frozen=True)
+class TreeBackend:
+    """One startup description; capabilities do not imply device qualification."""
+
+    name: str
+    capability_name: str
+    storage_budgets: tuple[tuple[int, tuple[int, ...]], ...]
+    experimental: bool = False
+    builder_source: str = ""
+    builder_class: str = ""
+
+    def capabilities(self, storage_capacity: int) -> BackendCapabilities:
+        for capacity, budgets in self.storage_budgets:
+            if type(storage_capacity) is int and storage_capacity == capacity:
+                return BackendCapabilities(self.capability_name, budgets, capacity, 15, 64, 64, 8)
+        raise ValueError(f"Unsupported {self.name} storage capacity")
+
+    def validate_builder(self, builder, capabilities) -> None:
+        actual = type(builder)
+        source = Path(actual.build.__code__.co_filename).resolve()
+        expected = Path(__file__).resolve().with_name(self.builder_source)
+        if actual.__name__ != self.builder_class or source != expected:
+            raise ValueError("Tree backend builder class/source mismatch before ready")
+        if getattr(builder, "capabilities", None) != capabilities:
+            raise ValueError("Tree backend builder capability mismatch before ready")
+        if capabilities is not None and capabilities != self.capabilities(capabilities.storage_capacity):
+            raise ValueError("Tree backend capabilities belong to another backend")
+        if self.experimental and capabilities is None:
+            raise ValueError("Experimental backend requires explicit capabilities")
+
+    def validate_worker(self, row) -> None:
+        """Startup/reader check; the source union cannot substitute an active builder."""
+        if row.get("backend") != self.name:
+            raise ValueError("Actual tree backend differs from requested backend")
+        expected = Path(__file__).resolve().with_name(self.builder_source)
+        if (
+            row.get("loaded_builder_class") != self.builder_class
+            or Path(row.get("loaded_builder_source", "")).resolve() != expected
+        ):
+            raise ValueError("Actual builder class/source differs from the selected checkout backend")
+        actual_caps = dict(row.get("backend_capabilities") or {})
+        actual_caps["budgets"] = tuple(actual_caps.get("budgets", ()))
+        if actual_caps != asdict(self.capabilities(row["physical_capacity"])):
+            raise ValueError("Actual builder capabilities differ from the selected backend")
+
+
+TREE_BACKENDS = (
+    TreeBackend(
+        "megatree",
+        "dflash2-megatree-top64-v1",
+        ((15, (15,)), (24, (24,)), (32, (15, 32)), (48, (15, 24, 32, 48))),
+        builder_source="mega_tree_builder.py",
+        builder_class="DFlash2MegaTreeBuilder",
+    ),
+    TreeBackend(
+        "fixed_binary_bfs",
+        "dflash2-fixed-binary-bfs-top64-dev-v1",
+        ((48, (15, 24)),),
+        experimental=True,
+        builder_source="binary_tree_builder.py",
+        builder_class="DFlash2BinaryTreeBuilder",
+    ),
+)
+
+
+def tree_backend(name: str = "megatree") -> TreeBackend:
+    for backend in TREE_BACKENDS:
+        if backend.name == name:
+            return backend
+    raise ValueError("Unknown tree backend; keep native MegaTree OFF")
 
 
 @dataclass(frozen=True)

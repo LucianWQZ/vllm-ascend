@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Small host counters and an explicit native idle/drain RPC for tree runs."""
 
+from dataclasses import asdict
+
 
 class TreeRuntimeCounters:
     def __init__(self):
@@ -73,6 +75,10 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         rank=worker.rank,
         device=str(worker.device),
         amtb=config.amtb,
+        backend=getattr(config, "backend", "megatree"),
+        backend_capabilities=(
+            None if getattr(spec.tree_builder, "capabilities", None) is None else asdict(spec.tree_builder.capabilities)
+        ),
         profile=config.amtb_profile,
         calibration_identity=getattr(spec, "calibration_identity", None),
         calibration_identity_error=getattr(spec, "calibration_identity_error", None),
@@ -120,6 +126,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         ),
         loaded_speculator_source=spec.propose.__func__.__code__.co_filename,
         loaded_builder_source=spec.tree_builder.build.__func__.__code__.co_filename,
+        loaded_builder_class=type(spec.tree_builder).__name__,
         loaded_handler_source=type(handler).set_draft_tokens.__code__.co_filename,
     )
 

@@ -103,7 +103,17 @@ def actual_identity(raw):
     require(
         isinstance(identity, dict) and rows[1].get("calibration_identity") == identity, "Actual identities disagree"
     )
+    if "tree_backend" in raw.get("args", {}):
+        validate_backend_workers(raw)
     return identity
+
+
+def validate_backend_workers(raw):
+    """Check active implementation, independently of the common source union."""
+    module = reduction.calibration_module()
+    backend = module.tree_backend(raw["args"]["tree_backend"])
+    for row in raw["loaded_worker_identity"]:
+        backend.validate_worker(row)
 
 
 def launch(argv, output, remaining, journal):
@@ -186,7 +196,9 @@ def launch(argv, output, remaining, journal):
 def collect(args):
     module = reduction.calibration_module()
     plan = read(args.plan)
-    caps = module.megatree_capabilities(48)
+    backend = module.tree_backend(plan.get("backend", "megatree"))
+    caps = backend.capabilities(48)
+    native_caps = module.tree_backend().capabilities(48)
     require(
         type(plan["context"]) is int and plan["context"] == 2048,
         "The current continuous interface is limited to context2048",
@@ -204,8 +216,10 @@ def collect(args):
     require(budgets and len(budgets) == len(set(budgets)), "Unique calibration candidates required")
     reference_budget = plan.get("reference_budget", 48)
     hard_budget_cap = plan.get("hard_budget_cap", 48)
-    for budget in (*budgets, plan["fallback_budget"], reference_budget, hard_budget_cap):
+    for budget in (*budgets, plan["fallback_budget"]):
         caps.plan(budget)
+    for limit in (reference_budget, hard_budget_cap):
+        native_caps.plan(limit)
     require(
         all(budget <= hard_budget_cap for budget in (*budgets, plan["fallback_budget"], reference_budget)),
         "Candidates, fallback and reference_budget must not exceed hard_budget_cap; set reference_budget explicitly",
@@ -253,6 +267,7 @@ def collect(args):
     if not args.run:
         return {
             "model_loaded": False,
+            "backend": backend.name,
             "loads": loads,
             "budgets": budgets,
             "reference_budget": reference_budget,
@@ -300,6 +315,8 @@ def collect(args):
                 "OFF" if budget is None else "ON",
                 "--amtb-profile",
                 "continuous_v2",
+                "--tree-backend",
+                "megatree" if budget is None else backend.name,
                 "--native-budget",
                 str(reference_budget if budget is None else 48),
                 "--output",
@@ -353,7 +370,9 @@ def collect(args):
             if budget is None:
                 require(
                     all(
-                        r["physical_capacity"] == reference_budget and r["amtb"] == "OFF"
+                        r["physical_capacity"] == reference_budget
+                        and r["amtb"] == "OFF"
+                        and r.get("backend", "megatree") == "megatree"
                         for r in raw["loaded_worker_identity"]
                     ),
                     f"Reference must be actual native OFF{reference_budget}",
@@ -368,7 +387,12 @@ def collect(args):
                     "External request/arrival plan or actual EOS contract changed",
                 )
                 require(
-                    all(r["physical_capacity"] == 48 and r["amtb"] == "ON" for r in raw["loaded_worker_identity"]),
+                    all(
+                        r["physical_capacity"] == 48
+                        and r["amtb"] == "ON"
+                        and r.get("backend", "megatree") == backend.name
+                        for r in raw["loaded_worker_identity"]
+                    ),
                     "Fixed calibration must use actual ON C48",
                 )
                 require(
@@ -442,6 +466,7 @@ def collect(args):
         require(identity is not None, "No actual calibration identity collected")
         table = dict(
             identity=identity,
+            backend=backend.name,
             storage_capacity=48,
             fallback_budget=plan["fallback_budget"],
             bands=[module.asdict(band) for band in bands],

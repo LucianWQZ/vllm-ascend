@@ -191,12 +191,20 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
     selection is added separately from lifecycle qualification.
     """
 
-    def __init__(self, fixed_budget: int = NARROW_BUDGET, max_requests: int = COHORT_SIZE):
+    def __init__(self, fixed_budget: int = NARROW_BUDGET, max_requests: int = COHORT_SIZE, *, capabilities=None):
         super().__init__()
         if type(max_requests) is not int or not 1 <= max_requests <= COHORT_SIZE:
             raise ValueError("Continuous max requests must be in 1..8")
         self.max_requests = max_requests
-        if type(fixed_budget) is not int or fixed_budget not in CONTINUOUS_BUDGETS:
+        self.supported_budgets = CONTINUOUS_BUDGETS if capabilities is None else capabilities.budgets
+        if (
+            NARROW_BUDGET not in self.supported_budgets
+            or not set(self.supported_budgets) <= set(CONTINUOUS_BUDGETS)
+            or capabilities is not None
+            and capabilities.storage_capacity != STORAGE_CAPACITY
+        ):
+            raise ValueError("Continuous backend requires known C48 actions and N15 startup")
+        if type(fixed_budget) is not int or fixed_budget not in self.supported_budgets:
             raise ValueError("Continuous budgets must use supported 15/24/32/48-node actions")
         self.fixed_budget = fixed_budget
         self._live_slots: dict[str, int] = {}
@@ -385,7 +393,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         selected = set(request_ids)
         return tuple(
             n
-            for n in CONTINUOUS_BUDGETS
+            for n in self.supported_budgets
             if n <= self.hard_budget_limit
             and sum(10 * (max(peak, n if req in selected else 0) + 1) + 16 for req, peak in self._live_peaks.items())
             <= self._total_blocks - 1

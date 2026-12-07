@@ -18,7 +18,7 @@ from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import (
     AdaptiveTreeBudget,
     ContinuousTreeBudget,
 )
-from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import BudgetProfile, megatree_capabilities
+from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import BudgetProfile, tree_backend
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
@@ -41,10 +41,18 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         tree_cfg = get_ascend_config().tree_spec_config
         assert tree_cfg is not None
         self.tree_config = tree_cfg
+        self.backend = tree_backend(getattr(tree_cfg, "backend", "megatree"))
+        self.backend_capabilities = (
+            self.backend.capabilities(tree_cfg.budget)
+            if tree_cfg.amtb_profile is not None or self.backend.experimental
+            else None
+        )
         self.adaptive_budget = None
         if tree_cfg.amtb == "ON":
             self.adaptive_budget = (
-                ContinuousTreeBudget(tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs)
+                ContinuousTreeBudget(
+                    tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs, capabilities=self.backend_capabilities
+                )
                 if tree_cfg.amtb_profile == CONTINUOUS_PROFILE
                 else AdaptiveTreeBudget(tree_cfg.amtb_profile)
             )
@@ -111,7 +119,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         )
         self.tree = self._view_tree_layout(self.max_num_reqs)
         logger.info(
-            "MegaTree enabled: depth=%d candidates=%d budget=%d",
+            "DFlash2 tree enabled: backend=%s depth=%d candidates=%d capacity=%d",
+            self.backend.name,
             self.num_speculative_steps,
             self.candidate_size,
             self.budget,
@@ -136,11 +145,20 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
 
     def load_model(self, target_model: nn.Module) -> None:
         super().load_model(target_model)
-        self.tree_builder = DFlash2MegaTreeBuilder(
-            self.model,
-            common_top64=self.tree_config.amtb_profile is not None,
-            adaptive_budget=self.adaptive_budget,
-        )
+        if self.backend.name == "fixed_binary_bfs":
+            from vllm_ascend.worker.v2.spec_decode.tree.binary_tree_builder import DFlash2BinaryTreeBuilder
+
+            self.tree_builder = DFlash2BinaryTreeBuilder(
+                self.model, capabilities=self.backend_capabilities, adaptive_budget=self.adaptive_budget
+            )
+        else:
+            self.tree_builder = DFlash2MegaTreeBuilder(
+                self.model,
+                common_top64=self.tree_config.amtb_profile is not None,
+                adaptive_budget=self.adaptive_budget,
+                capabilities=self.backend_capabilities,
+            )
+        self.backend.validate_builder(self.tree_builder, self.backend_capabilities)
 
     def set_attn(
         self,
@@ -179,7 +197,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
                 self.adaptive_budget.profile = BudgetProfile.from_dict(
                     self.tree_config.amtb_calibration_profile,
                     self.calibration_identity,
-                    megatree_capabilities(self.budget),
+                    self.backend_capabilities,
                 )
                 self.calibration_profile_load_s = time.perf_counter() - profile_start
 

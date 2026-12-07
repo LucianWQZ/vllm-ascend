@@ -22,9 +22,11 @@ class DFlash2MegaTreeBuilder:
         *,
         common_top64: bool = False,
         adaptive_budget: AdaptiveTreeBudget | None = None,
+        capabilities=None,
     ) -> None:
         self.common_top64 = common_top64
         self.adaptive_budget = adaptive_budget
+        self.capabilities = capabilities
         self.allow_continuous_budget = isinstance(adaptive_budget, ContinuousTreeBudget)
         selector = model.model.candidate_selector
         self.predecessor_codebook = selector.predecessor_codebook
@@ -40,6 +42,21 @@ class DFlash2MegaTreeBuilder:
             ):
                 raise ValueError("MegaTree requires contiguous rank-256 BF16 codebooks on Ascend")
 
+    def sorted_child_scores(self, candidate_ids, unary_logits, draft_hidden, root_token_ids):
+        """Shared production scoring; selection algorithms consume the same rows."""
+        from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import _compute_dflash2_transition_bias
+
+        projected = self.hidden_projection(draft_hidden.flatten(0, 1)).view(*draft_hidden.shape[:-1], -1)
+        corrections = _compute_dflash2_transition_bias(
+            candidate_ids,
+            projected.contiguous(),
+            root_token_ids,
+            self.predecessor_codebook,
+            self.successor_codebook,
+        )
+        scores = corrections.float() + unary_logits.float().unsqueeze(2)
+        return torch.topk(torch.log_softmax(scores, dim=-1), 64, dim=-1, sorted=True)
+
     def build(
         self,
         candidate_ids: torch.Tensor,
@@ -50,21 +67,10 @@ class DFlash2MegaTreeBuilder:
     ) -> TreeLayout:
         from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import build_dflash2_tree
 
-        # Ascend's unquantized GEMM expects a matrix during graph capture.
-        projected = self.hidden_projection(draft_hidden.flatten(0, 1)).view(*draft_hidden.shape[:-1], -1)
         if self.common_top64:
             from vllm_ascend.ops.triton.spec_decode.tree.adaptive_tree import build_tree_from_sorted_child_scores
-            from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import _compute_dflash2_transition_bias
 
-            corrections = _compute_dflash2_transition_bias(
-                candidate_ids,
-                projected.contiguous(),
-                root_token_ids,
-                self.predecessor_codebook,
-                self.successor_codebook,
-            )
-            scores = corrections.float() + unary_logits.float().unsqueeze(2)
-            values, slots = torch.topk(torch.log_softmax(scores, dim=-1), 64, dim=-1, sorted=True)
+            values, slots = self.sorted_child_scores(candidate_ids, unary_logits, draft_hidden, root_token_ids)
             controller = self.adaptive_budget
             if controller is not None and controller.active is None:
                 raise RuntimeError("AMTB tree build without a frozen proposal")
@@ -80,6 +86,8 @@ class DFlash2MegaTreeBuilder:
             if controller is not None:
                 controller.mark_built(candidate_ids.shape[0], out.tokens.shape[1])
             return tree
+        # Ascend's unquantized GEMM expects a matrix during graph capture.
+        projected = self.hidden_projection(draft_hidden.flatten(0, 1)).view(*draft_hidden.shape[:-1], -1)
         return build_dflash2_tree(
             candidate_ids.contiguous(),
             unary_logits.contiguous(),
