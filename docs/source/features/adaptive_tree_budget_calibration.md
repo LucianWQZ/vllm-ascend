@@ -17,9 +17,11 @@ qualification: each dynamic candidate needs actual consumption/state checks.
 
 `collect_budget_calibration.py` reuses `run_continuous.py`: one persistent
 instance per fixed candidate, isolated warmup, then the configured complete
-services. It first measures native OFF48 as the strict output reference. This
-collector currently covers the C48/15-24-32-48 configuration; it does not silently
-replace another customer's native default with48.
+services. It first measures the explicit native OFF `reference_budget` as the
+strict output reference. Both `reference_budget` and `hard_budget_cap` default
+to48. ON keeps physical C48 storage and passes the customer's hard cap to the
+runner; its measured actions must remain within that cap. The collector never
+silently changes the native reference to fit a smaller cap.
 
 Prepare CSV inputs with the existing generator and a new seed. The resulting
 flat request list is replayed with immediate replacement at the specified
@@ -40,6 +42,8 @@ to that file; replace the model paths with the installed, validated pair.
   "draft": "/path/to/Qwen3.8-27B-DFlash2",
   "context": 2048,
   "max_num_seqs": 8,
+  "reference_budget": 48,
+  "hard_budget_cap": 48,
   "budgets": [15, 24, 32, 48],
   "fallback_budget": 15,
   "warmup_requests": 8,
@@ -52,6 +56,39 @@ to that file; replace the model paths with the installed, validated pair.
   ]
 }
 ```
+
+The current consumer requires `context=2048`. Collection supports only the full
+context range, `min_context=0` (the default) and `max_context=2048`. It does not
+measure context strata; narrower bands are rejected rather than labelled as
+calibrated. Load bands may still divide the actual proposal request count.
+
+For a separate capacity-four condition, retain the model/draft/context fields
+above and explicitly replace the remaining configuration with:
+
+```json
+{
+  "max_num_seqs": 4,
+  "reference_budget": 24,
+  "hard_budget_cap": 24,
+  "budgets": [15, 24],
+  "fallback_budget": 15,
+  "warmup_requests": 8,
+  "repeats": 1,
+  "loads": [
+    {"requests": "calibration-inputs/requests.json", "concurrency": 4,
+     "band": {"name": "capacity4", "min_rows": 1, "max_rows": 4,
+              "min_context": 0, "max_context": 2048}}
+  ]
+}
+```
+
+Save this as a new plan and use the same collection command below. The
+reference runs native OFF24; ON runs physical C48 with actions15/24 and hard
+cap24. Supported reference/cap values are15/24/32/48. Candidates, fallback and
+reference must all be supported and no greater than the cap. Setting cap24
+while omitting `reference_budget` rejects the default OFF48; candidates are
+also never silently filtered. This is a CPU-checked interface example, not
+device qualification or measured evidence for the second resource condition.
 
 The caller assigns an available TP2 pair using its normal launch environment.
 The default command prints a plan without loading models; adding `--run`
@@ -76,6 +113,12 @@ inputs/arrivals, full IDs/text/EOS and independent CSV oracles, native retiremen
 and the actual decode proposal budgets. A nominal fixed32 run that falls back
 to15 is retained as mixed execution and cannot become a pure N32 cost sample.
 Prefill15 and skipped native proposals remain part of the measured work.
+Both sides must report the planned context and request capacity. The OFF
+identity must report its native reference budget; the ON identity must report
+the customer cap and physical C48. ON candidates must retain identical full
+deployment identities. Native OFF and ON may have different measured cache
+block counts; their model/source/runtime, input, renderer/EOS and full output
+contracts must still match.
 
 ## Select from retained measurements
 

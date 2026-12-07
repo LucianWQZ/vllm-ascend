@@ -197,8 +197,14 @@ def collect(args):
     )
     budgets = plan.get("budgets", list(caps.budgets))
     require(budgets and len(budgets) == len(set(budgets)), "Unique calibration candidates required")
-    for budget in budgets:
+    reference_budget = plan.get("reference_budget", 48)
+    hard_budget_cap = plan.get("hard_budget_cap", 48)
+    for budget in (*budgets, plan["fallback_budget"], reference_budget, hard_budget_cap):
         caps.plan(budget)
+    require(
+        all(budget <= hard_budget_cap for budget in (*budgets, plan["fallback_budget"], reference_budget)),
+        "Candidates, fallback and reference_budget must not exceed hard_budget_cap; set reference_budget explicitly",
+    )
     require(plan["fallback_budget"] in budgets, "Known conservative fallback must be measured")
     require(len(budgets) + 1 <= args.max_model_loads, "Calibration model-load bound is too small")
     require(args.max_seconds > 0 and args.max_services > 0, "Finite positive calibration bounds required")
@@ -227,6 +233,10 @@ def collect(args):
         populations[name] = inputs
         population_hashes[name] = hashlib.sha256(filename.read_bytes()).hexdigest()
     module.validate_load_bands(bands, plan["max_num_seqs"], plan["context"])
+    require(
+        all(band.min_context == 0 and band.max_context == 2048 for band in bands),
+        "The current collector requires context range0..2048; narrow context bands are not calibrated",
+    )
     warmup_count = plan.get("warmup_requests", 8)
     require(
         type(warmup_count) is int and 1 <= warmup_count <= len(populations[loads[0]["label"]]),
@@ -240,6 +250,8 @@ def collect(args):
             "model_loaded": False,
             "loads": loads,
             "budgets": budgets,
+            "reference_budget": reference_budget,
+            "hard_budget_cap": hard_budget_cap,
             "runner_available": runner.is_file(),
             "model_loads": len(budgets) + 1,
             "measured_services": len(loads) * repeats * (len(budgets) + 1),
@@ -250,6 +262,8 @@ def collect(args):
     write(args.output / "load_plan.json", loads)
     state = {
         "plan": plan,
+        "reference_budget": reference_budget,
+        "hard_budget_cap": hard_budget_cap,
         "devices": os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
         "runs": [],
         "complete": False,
@@ -281,7 +295,7 @@ def collect(args):
                 "--amtb-profile",
                 "continuous_v2",
                 "--native-budget",
-                "48",
+                str(reference_budget if budget is None else 48),
                 "--output",
                 str(job / "service"),
                 "--load-plan",
@@ -300,12 +314,19 @@ def collect(args):
                 str(min(plan.get("service_timeout", 600), remaining)),
             ]
             if budget is not None:
-                argv.extend(("--fixed-budget", str(budget)))
+                argv.extend(("--fixed-budget", str(budget), "--hard-budget-cap", str(hard_budget_cap)))
             journal = {"budget": budget, "remaining_deadline_s": remaining}
             state["runs"].append(journal)
             write(args.output / "collection_state.json", state)
             raw = launch(argv, job, remaining, journal)
             discovered = actual_identity(raw)
+            limits = discovered["resource_limits"]
+            require(
+                limits["max_model_len"] == plan["context"]
+                and limits["max_num_seqs"] == plan["max_num_seqs"]
+                and limits["max_tree_budget"] == (reference_budget if budget is None else hard_budget_cap),
+                "Actual calibration resource limits differ from the plan",
+            )
             eos_ids = raw.get("eos_identity", {}).get("effective_ids")
             require(
                 eos_ids and all(type(token) is int and token >= 0 for token in eos_ids),
@@ -322,8 +343,11 @@ def collect(args):
             warm_passed &= native_drained(warmup[0])
             if budget is None:
                 require(
-                    all(r["physical_capacity"] == 48 and r["amtb"] == "OFF" for r in raw["loaded_worker_identity"]),
-                    "Reference must be actual native OFF48",
+                    all(
+                        r["physical_capacity"] == reference_budget and r["amtb"] == "OFF"
+                        for r in raw["loaded_worker_identity"]
+                    ),
+                    f"Reference must be actual native OFF{reference_budget}",
                 )
                 reference_identity = discovered
                 reference_load_plan, reference_eos = raw["load_plan"], sorted(set(eos_ids))
