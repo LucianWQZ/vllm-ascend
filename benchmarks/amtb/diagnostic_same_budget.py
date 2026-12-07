@@ -9,12 +9,14 @@ the ordered Target trace. Synchronous copies make this unsuitable for timing.
 """
 
 import hashlib
+import inspect
 import json
 from pathlib import Path
 from types import MethodType
 
 LOGICAL_BUDGET = 15
 PHYSICAL_CAPACITY = 48
+DRAFT_HORIZON = 15
 
 
 def require(condition, message):
@@ -89,6 +91,10 @@ class SameBudgetAudit:
             )
             require(builder.common_top64, "ON must already declare common Top64")
         self.original_common_top64 = builder.common_top64
+        # Bind the actual worker signature once. The core currently passes
+        # num_speculative_tokens by keyword, but positional binding must not
+        # silently turn its explicit zero-step action into an ordinary build.
+        self.propose_signature = inspect.signature(speculator.propose)
         sources = {
             "builder": builder.build.__func__.__code__.co_filename,
             "speculator": speculator.propose.__func__.__code__.co_filename,
@@ -145,14 +151,33 @@ class SameBudgetAudit:
     def propose(self, original, batch, *args, **kwargs):
         owner = self.request(batch)
         require(self.current_proposal is None and self.completed_proposal is None, "Overlapping proposal")
-        require(not kwargs.get("dummy_run", False), "No diagnostic hooks on dummy requests")
+        action = self.propose_signature.bind(batch, *args, **kwargs).arguments
+        require(not action.get("dummy_run", False), "No diagnostic hooks on dummy requests")
+        requested_steps = action.get("num_speculative_tokens")
+        require(
+            requested_steps is None or type(requested_steps) is int and requested_steps in (0, DRAFT_HORIZON),
+            "Unexpected draft-step action in fixed H15 diagnostic",
+        )
         self.proposal_id += 1
-        self.current_proposal = dict(proposal_id=self.proposal_id, batch_id=id(batch), owner=owner, builds=0)
+        self.current_proposal = dict(
+            proposal_id=self.proposal_id,
+            batch_id=id(batch),
+            owner=owner,
+            builds=0,
+            requested_draft_steps=requested_steps,
+        )
         try:
             result = original(batch, *args, **kwargs)
-            skipped = result.shape[1] == 0
-            require(self.current_proposal["builds"] == int(not skipped), "Real build/skip count differs")
+            # DFlash's zero-step path returns its physical C48 buffer without
+            # constructing a tree. The core slices it to empty only later,
+            # immediately before the handler. Its return width is not logical N.
+            builds = self.current_proposal["builds"]
+            require(builds in (0, 1), "Unexpected real builder invocation count")
+            skipped = builds == 0
+            require(skipped == (requested_steps == 0), "Real build/skip action differs")
+            require(result.shape == (1, PHYSICAL_CAPACITY), "Proposal did not retain the real BS1 C48 buffer")
             self.completed_proposal = {**self.current_proposal, "skipped": skipped}
+            self.emit("proposal_complete", **self.completed_proposal, returned_physical_shape=list(result.shape))
             return result
         finally:
             self.current_proposal = None
@@ -231,6 +256,7 @@ class SameBudgetAudit:
             proposal_id=proposal["proposal_id"],
             published_N=count,
             physical_C=PHYSICAL_CAPACITY,
+            publication_kind="skip_empty" if skipped else "built_tree",
         )
         self.completed_proposal = None
         return result

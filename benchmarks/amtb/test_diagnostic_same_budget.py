@@ -29,6 +29,8 @@ class Data:
 
     def __getitem__(self, key):
         indices, columns = key if isinstance(key, tuple) else (key, slice(None))
+        if isinstance(indices, slice):
+            indices = range(len(self.data))[indices]
         return Data([self.data[index][columns] for index in indices])
 
 
@@ -62,11 +64,13 @@ class Builder:
 class Speculator:
     def __init__(self, builder, controller):
         self.tree_builder, self.adaptive_budget = builder, controller
-        self.budget, self.skip = 48, False
+        self.budget, self.suppress_build = 48, False
 
-    def propose(self, batch):
-        if self.skip:
-            return Data([[]])
+    def propose(self, batch, *, num_speculative_tokens=None):
+        if num_speculative_tokens == 0 or self.suppress_build:
+            # Match the actual DFlash/core interface: no builder, yet the
+            # returned reusable physical buffer still has all C48 columns.
+            return self.tree_builder.out.tokens
         if self.adaptive_budget is not None:
             self.adaptive_budget.active = SimpleNamespace(budget=15)
         tree = self.tree_builder.build(SimpleNamespace(shape=(1, 15, 64)), None, None, None, self.tree_builder.out)
@@ -153,9 +157,12 @@ class TestSameBudgetAudit(unittest.TestCase):
         first = runner.prepare_inputs(batch(prefill=True))
         return audit, runner, first, kernel
 
-    def publish(self, runner, first):
-        tokens = runner.speculator.propose(first)
-        runner.draft_tokens_handler.set_draft_tokens(first, tokens)
+    def publish(self, runner, first, *, num_speculative_tokens=15, publication_width=None):
+        tokens = runner.speculator.propose(first, num_speculative_tokens=num_speculative_tokens)
+        self.assertEqual(tokens.shape, (1, 48))
+        # The actual core slices only at publication, not at proposal return.
+        width = num_speculative_tokens if publication_width is None else publication_width
+        runner.draft_tokens_handler.set_draft_tokens(first, tokens[:, :width])
 
     def test_both_arms_build_publish_consume_actual15_in_C48_and_restore(self):
         for mode in ("native", "on"):
@@ -225,17 +232,40 @@ class TestSameBudgetAudit(unittest.TestCase):
             audit.stream.close()
 
     def test_skip0_and_retirement_slot_reuse_remain_real(self):
+        for mode in ("native", "on"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=ROOT) as directory:
+                audit, runner, first, _ = self.fixture(directory, mode)
+                self.publish(runner, first, num_speculative_tokens=0)
+                self.assertEqual(self.kernel_calls, [])
+                self.assertEqual(audit.builds, 0)
+                self.assertEqual(audit.skips, 1)
+                self.assertEqual(runner.draft_tokens_handler._draft_tokens_by_req["request"], 0)
+                self.assertEqual(self.core_views, [])
+                runner.prepare_inputs(batch(count=0))
+                runner._remove_request("request")
+                runner.req_states.add_request("request")
+                self.assertEqual(audit.live["request"], (0, 2))
+                self.assertFalse(audit.pending)
+                runner._remove_request("request")
+                audit.restore()
+
+    def test_missing_build_with_physical48_cannot_be_relabelled_skip(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             audit, runner, first, _ = self.fixture(directory)
-            runner.speculator.skip = True
-            self.publish(runner, first)
-            runner.prepare_inputs(batch(count=0))
-            runner._remove_request("request")
-            runner.req_states.add_request("request")
-            self.assertEqual(audit.live["request"], (0, 2))
+            runner.speculator.suppress_build = True
+            with self.assertRaisesRegex(RuntimeError, "Real build/skip action differs"):
+                self.publish(runner, first)
+            self.assertTrue(audit.failed)
+            audit.stream.close()
+
+    def test_real_skip_requires_later_empty_handler_slice(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            audit, runner, first, _ = self.fixture(directory)
+            with self.assertRaisesRegex(RuntimeError, "Publication changed proposal skip state"):
+                self.publish(runner, first, num_speculative_tokens=0, publication_width=15)
+            self.assertTrue(audit.failed)
             self.assertFalse(audit.pending)
-            runner._remove_request("request")
-            audit.restore()
+            audit.stream.close()
 
     def test_both_arm_startup_parameters_match_outside_declared_controller(self):
         native, on = (configuration(mode, "target", "draft") for mode in ("native", "on"))
