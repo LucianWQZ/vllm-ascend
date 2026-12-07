@@ -195,13 +195,29 @@ class TestCalibrationCollector(unittest.TestCase):
     def plan_fixture(root, **changes):
         (root / "requests.json").write_text(json.dumps([{"group": f"unit-{i}"} for i in range(8)]))
         plan = dict(
-            model="unit-test-model", draft="unit-test-draft", context=2048, max_num_seqs=4,
-            fallback_budget=15, loads=[{"requests": "requests.json", "concurrency": 4,
-                                      "band": {"name": "low", "min_rows": 1, "max_rows": 4, "max_context": 2048}}],
+            model="unit-test-model",
+            draft="unit-test-draft",
+            context=2048,
+            max_num_seqs=4,
+            fallback_budget=15,
+            loads=[
+                {
+                    "requests": "requests.json",
+                    "concurrency": 4,
+                    "band": {"name": "low", "min_rows": 1, "max_rows": 4, "max_context": 2048},
+                }
+            ],
         )
         plan.update(changes)
-        args = SimpleNamespace(plan=root / "plan.json", output=root / "output", run=False,
-                               max_model_loads=5, max_seconds=5, max_services=10, relative_tolerance=0.02)
+        args = SimpleNamespace(
+            plan=root / "plan.json",
+            output=root / "output",
+            run=False,
+            max_model_loads=5,
+            max_seconds=5,
+            max_services=10,
+            relative_tolerance=0.02,
+        )
         return plan, args
 
     def test_customer_cap_and_context_scope_preflight(self):
@@ -224,8 +240,10 @@ class TestCalibrationCollector(unittest.TestCase):
                 result = self.collector.collect(args)
                 self.assertEqual(result["reference_budget"], changes.get("reference_budget", 48))
                 self.assertEqual(result["hard_budget_cap"], changes.get("hard_budget_cap", 48))
-            for changes, error in invalid + [({"min_context": 1}, "narrow context"),
-                                             ({"max_context": 1024}, "narrow context")]:
+            for changes, error in invalid + [
+                ({"min_context": 1}, "narrow context"),
+                ({"max_context": 1024}, "narrow context"),
+            ]:
                 plan, args = self.plan_fixture(root)
                 if set(changes) & {"min_context", "max_context"}:
                     plan["loads"][0]["band"].update(changes)
@@ -234,49 +252,84 @@ class TestCalibrationCollector(unittest.TestCase):
                 args.plan.write_text(json.dumps(plan))
                 for run in (False, True):
                     args.run = run
-                    with (self.subTest(changes=changes, run=run),
-                          patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model")),
-                          self.assertRaisesRegex(ValueError, error)):
+                    with (
+                        self.subTest(changes=changes, run=run),
+                        patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model")),
+                        self.assertRaisesRegex(ValueError, error),
+                    ):
                         self.collector.collect(args)
                 self.assertFalse(args.output.exists())
 
     def test_stub_launch_keeps_native_reference_and_c48_customer_cap(self):
         # Stub service content isolates argv/identity checks; no model evidence.
-        cases = [(48, 48, None, "CPU_STOP_AFTER_ON_ARGV"), (24, 24, None, "CPU_STOP_AFTER_ON_ARGV"),
-                 (15, 24, None, "CPU_STOP_AFTER_ON_ARGV")]
-        cases += [(24, 24, damage, error) for damage, error in (
-            ("OFF_capacity", "actual native OFF24"), ("OFF_context", "resource limits"),
-            ("OFF_maxseq", "resource limits"), ("OFF_cap", "resource limits"),
-            ("ON_capacity", "actual ON C48"), ("ON_context", "resource limits"),
-            ("ON_maxseq", "resource limits"), ("ON_cap", "resource limits"),
-            ("ON_source", "source contracts differ"), ("ON_eos", "EOS contract changed"),
-            ("ON_second_resources", "resource identity changed"),
-        )]
+        cases = [
+            (48, 48, None, "CPU_STOP_AFTER_ON_ARGV"),
+            (24, 24, None, "CPU_STOP_AFTER_ON_ARGV"),
+            (15, 24, None, "CPU_STOP_AFTER_ON_ARGV"),
+        ]
+        cases += [
+            (24, 24, damage, error)
+            for damage, error in (
+                ("OFF_capacity", "actual native OFF24"),
+                ("OFF_context", "resource limits"),
+                ("OFF_maxseq", "resource limits"),
+                ("OFF_cap", "resource limits"),
+                ("ON_capacity", "actual ON C48"),
+                ("ON_context", "resource limits"),
+                ("ON_maxseq", "resource limits"),
+                ("ON_cap", "resource limits"),
+                ("ON_source", "source contracts differ"),
+                ("ON_eos", "EOS contract changed"),
+                ("ON_second_resources", "resource identity changed"),
+            )
+        ]
         for reference_budget, cap, damage, error in cases:
-            with self.subTest(reference=reference_budget, cap=cap, damage=damage), tempfile.TemporaryDirectory() as directory:
+            with (
+                self.subTest(reference=reference_budget, cap=cap, damage=damage),
+                tempfile.TemporaryDirectory() as directory,
+            ):
                 root, calls = Path(directory), []
-                changes = {} if cap == 48 else {"reference_budget": reference_budget, "hard_budget_cap": cap,
-                                               "budgets": [15, 24]}
+                changes = (
+                    {}
+                    if cap == 48
+                    else {"reference_budget": reference_budget, "hard_budget_cap": cap, "budgets": [15, 24]}
+                )
                 plan, args = self.plan_fixture(root, **changes)
                 args.plan.write_text(json.dumps(plan))
                 args.run = True
                 signature = {f"unit-{i}": ([7], [42, 151645], "unit", "stop", None) for i in range(8)}
 
-                def launch(argv, output, remaining, journal):
+                def launch(
+                    argv,
+                    output,
+                    remaining,
+                    journal,
+                    *,
+                    calls=calls,
+                    damage=damage,
+                    reference_budget=reference_budget,
+                    cap=cap,
+                    root=root,
+                ):
                     calls.append(argv)
                     role = argv[argv.index("--amtb") + 1]
                     if role == "ON" and damage is None:
                         raise RuntimeError("CPU_STOP_AFTER_ON_ARGV")
                     actual = identity()
-                    actual["resource_limits"].update(max_num_seqs=4,
-                                                     max_tree_budget=reference_budget if role == "OFF" else cap,
-                                                     num_blocks=1000 if role == "OFF" else 2000)
+                    actual["resource_limits"].update(
+                        max_num_seqs=4,
+                        max_tree_budget=reference_budget if role == "OFF" else cap,
+                        num_blocks=1000 if role == "OFF" else 2000,
+                    )
                     capacity = reference_budget if role == "OFF" else 48
                     eos = [151645]
                     if damage == f"{role}_capacity":
                         capacity = 32
-                    for field, key in (("context", "max_model_len"), ("maxseq", "max_num_seqs"),
-                                       ("cap", "max_tree_budget")):
+                    for field, key in (
+                        ("context", "max_model_len"),
+                        ("maxseq", "max_num_seqs"),
+                        ("cap", "max_tree_budget"),
+                    ):
                         if damage == f"{role}_{field}":
                             actual["resource_limits"][key] += 1
                     if role == "ON" and damage == "ON_source":
@@ -286,20 +339,38 @@ class TestCalibrationCollector(unittest.TestCase):
                     if len(calls) == 3 and damage == "ON_second_resources":
                         actual["resource_limits"]["num_blocks"] += 1
                     snapshot = [{"rank": r, "continuous_lifecycle": {}} for r in (0, 1)]
-                    service = {"band": "low", "request_file_sha256": self.collector.common.digest(root / "requests.json"),
-                               "complete_hot_wall_s": 1.0, "runtime_before_by_TP": snapshot,
-                               "retirement": {"both_TP_drain": snapshot}}
-                    return {"loaded_worker_identity": [{"rank": r, "physical_capacity": capacity, "amtb": role,
-                                                        "calibration_identity": copy.deepcopy(actual)} for r in (0, 1)],
-                            "eos_identity": {"effective_ids": eos}, "load_plan": [],
-                            "warmup_services": [service], "services": [service], "cold_load_and_ready_s": 0.1}
+                    service = {
+                        "band": "low",
+                        "request_file_sha256": self.collector.common.digest(root / "requests.json"),
+                        "complete_hot_wall_s": 1.0,
+                        "runtime_before_by_TP": snapshot,
+                        "retirement": {"both_TP_drain": snapshot},
+                    }
+                    return {
+                        "loaded_worker_identity": [
+                            {
+                                "rank": r,
+                                "physical_capacity": capacity,
+                                "amtb": role,
+                                "calibration_identity": copy.deepcopy(actual),
+                            }
+                            for r in (0, 1)
+                        ],
+                        "eos_identity": {"effective_ids": eos},
+                        "load_plan": [],
+                        "warmup_services": [service],
+                        "services": [service],
+                        "cold_load_and_ready_s": 0.1,
+                    }
 
-                with (patch.object(Path, "is_file", return_value=True),
-                      patch.object(self.collector, "launch", side_effect=launch),
-                      patch.object(self.collector, "output_signature", return_value=(signature, True)),
-                      patch.object(self.collector, "native_drained", return_value=True),
-                      patch.object(self.collector, "hist_delta", return_value={}),
-                      self.assertRaisesRegex((ValueError, RuntimeError), error)):
+                with (
+                    patch.object(Path, "is_file", return_value=True),
+                    patch.object(self.collector, "launch", side_effect=launch),
+                    patch.object(self.collector, "output_signature", return_value=(signature, True)),
+                    patch.object(self.collector, "native_drained", return_value=True),
+                    patch.object(self.collector, "hist_delta", return_value={}),
+                    self.assertRaisesRegex((ValueError, RuntimeError), error),
+                ):
                     self.collector.collect(args)
                 self.assertEqual(calls[0][calls[0].index("--native-budget") + 1], str(reference_budget))
                 self.assertNotIn("--hard-budget-cap", calls[0])
