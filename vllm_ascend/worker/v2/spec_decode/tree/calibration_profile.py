@@ -177,7 +177,18 @@ class BudgetProfile:
         feasible_budgets: Iterable[int] | None = None,
         waiting_prefills: int = 0,
     ) -> int | None:
-        """Choose one proposal-wide N before building; empty feasibility waits.
+        """Choose one proposal-wide N, preserving the budget-only API."""
+        return self._choose_with_preference(rows, has_prefill, max_context, feasible_budgets, waiting_prefills)[0]
+
+    def _choose_with_preference(
+        self,
+        rows: int | None,
+        has_prefill: bool | None,
+        max_context: int | None = None,
+        feasible_budgets: Iterable[int] | None = None,
+        waiting_prefills: int = 0,
+    ) -> tuple[int | None, int]:
+        """Return effective N and its preference from one host lookup.
 
         ``feasible_budgets`` already accounts for live peaks, hard limits and
         pending proposals. It must not be inferred from current N alone. An
@@ -210,7 +221,7 @@ class BudgetProfile:
             n for n in set(available).intersection(self.measured_budgets) if n <= self.limits.max_tree_budget
         )
         lower = [n for n in legal if n <= preferred]
-        return max(lower) if lower else None
+        return (max(lower) if lower else None), preferred
 
     def to_dict(self) -> dict:
         return {

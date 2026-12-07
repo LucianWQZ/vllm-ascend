@@ -107,6 +107,19 @@ class TestTreeBudgetCalibration(unittest.TestCase):
                 profile.choose(*args)
         self.assertIsNone(profile.choose(4, False, 512, (24,)))  # Legal but unmeasured, so never selected.
 
+    def test_selection_preserves_preference_and_budget_only_api(self):
+        profile, _ = self.profile()
+        for args, expected in (
+            ((4, False, 512, (15,)), (15, 32)),
+            ((4, False, 512, (15, 32)), (32, 32)),
+            ((4, False, 512, ()), (None, 32)),
+            ((5, False, 512, (15, 32)), (15, 15)),
+            ((4, True, 512, (15, 32)), (15, 15)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(profile._choose_with_preference(*args), expected)
+                self.assertEqual(profile.choose(*args), expected[0])
+
     def test_profile_reuse_and_stable_identity_invalidation(self):
         profile, _ = self.profile()
         content = profile.to_dict()

@@ -278,9 +278,9 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             legal = tuple(n for n in feasible if n <= preferred)
             budget = max(legal) if legal else None
         else:
-            budget = self.profile.choose(rows, prefill, context, feasible)
+            budget, preferred = self.profile._choose_with_preference(rows, prefill, context, feasible)
         self._require(budget is not None, "No legal resident budget remains; restart this worker")
-        self.capacity_fallbacks += int(not prefill and budget < self.fixed_budget)
+        self.capacity_fallbacks += int(not prefill and budget < preferred)
         self.active = BudgetDecision(self.generation, id(batch), request_ids, slots, budget)
         self.built = False
         return self.active

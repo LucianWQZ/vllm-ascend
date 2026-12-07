@@ -82,6 +82,39 @@ class TestContinuousTreeBudget(unittest.TestCase):
         self.assertTrue(all(row[-1] == 32 for row in controller.last_consumed))
         self.assertEqual(controller.capacity_fallbacks, 1)
 
+    def test_calibrated_capacity_fallbacks_use_one_lookup_and_actual_preference(self):
+        fixture = load("_continuous_counter_fixture", ROOT / "tests/ut/spec_decode/test_tree_budget_calibration.py")
+        for preferred, blocks, effective in ((32, 2025, 15), (48, 2500, 24), (24, 2500, 24)):
+            with self.subTest(preferred=preferred, blocks=blocks):
+                controller = budget.ContinuousTreeBudget()
+                controller.configure_capacity(blocks)
+                band = calibration.LoadBand("full", 1, 8, 2048)
+                measurements = [
+                    calibration.BudgetMeasurement(
+                        "full", n, "same-input", 1.0 if n == preferred else 2.0, 160, 8, 8, True, 8, n, 48
+                    )
+                    for n in (15, 24, 32, 48)
+                ]
+                controller.profile, _ = calibration.calibrate_profile(
+                    fixture.identity(), calibration.megatree_capabilities(48), (band,), measurements, fallback_budget=15
+                )
+                residents = {}
+                for index in range(8):
+                    req = f"r{index}"
+                    residents[req] = index
+                    current = previous.batch({req: index}, prefill=True)
+                    current.seq_lens_np = [32]
+                    self.assertEqual(self.publish(controller, current, residents, set(residents) - {req}).budget, 15)
+                self.assertEqual(controller.capacity_fallbacks, 0)
+                current = previous.batch(residents)
+                current.seq_lens_np = [64] * 8
+                with patch.object(
+                    calibration.LoadBand, "matches", autospec=True, side_effect=calibration.LoadBand.matches
+                ) as matches:
+                    self.assertEqual(self.publish(controller, current, residents, residents).budget, effective)
+                    self.assertEqual(matches.call_count, 1)
+                self.assertEqual(controller.capacity_fallbacks, int(effective < preferred))
+
     def test_unknown_pool_does_not_authorize_growth_and_wrong_consumption_fails(self):
         controller = budget.ContinuousTreeBudget(48)
         self.publish(controller, previous.batch({"long": 0}, prefill=True), {"long": 0})
