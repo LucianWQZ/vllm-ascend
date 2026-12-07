@@ -17,11 +17,32 @@ Its PR base is `feat/amtb-dynamic-tree-v1`. Use public core commit
 [runtime installation guide](tree_speculation.md#install-the-pinned-core) and
 [AMTB installation instructions](adaptive_tree_budgets.md#installation).
 
-Apply the second patch with `git apply /path/to/vllm-ascend/patches/amtb/vllm-c410-calibration-pool-cap.patch`
-in the pinned core checkout. It checks an explicitly requested state-pool
-limit against the actual memory profile on each worker. The replay's optional
-`--num-gpu-blocks` passes this shared resource limit to every compared arm;
-the generated profile also binds the actual allocated pool count.
+For a fresh core checkout at that commit, check and apply both companion patches
+from the plugin checkout before the normal editable core installation:
+
+```bash
+git -C ../vllm-core rev-parse HEAD
+git -C ../vllm-core apply --check \
+  "$PWD/patches/amtb/vllm-c410-prefill-isolation.patch" \
+  "$PWD/patches/amtb/vllm-c410-calibration-pool-cap.patch"
+git -C ../vllm-core apply \
+  "$PWD/patches/amtb/vllm-c410-prefill-isolation.patch" \
+  "$PWD/patches/amtb/vllm-c410-calibration-pool-cap.patch"
+git -C ../vllm-core diff --stat -- vllm/v1/core/sched/scheduler.py \
+  vllm/v1/core/kv_cache_planning.py tests/v1/core/test_kv_cache_planning.py
+```
+
+The expected changes are two native scheduler control sites, the planner memory
+bound, and its tests. These are source changes on top of `c410`; recording only
+`git rev-parse HEAD` omits them. Keep the patch identities or the actual diff with
+run evidence. If an existing checkout already contains a patch, use
+`git apply --reverse --check /path/to/that.patch` to check that state without
+modifying it; do not apply it twice or reset existing work.
+
+The second patch checks an explicitly requested state-pool limit against the
+actual memory profile on each worker. The replay's optional `--num-gpu-blocks`
+passes this shared resource limit to every compared arm; the generated profile
+also binds the actual allocated pool count.
 
 The development lane is Ascend A3, Qwen3.8-27B + DFlash2, BF16, TP2, greedy
 single-output text, eager/synchronous execution, context/scheduling limit 2048,
