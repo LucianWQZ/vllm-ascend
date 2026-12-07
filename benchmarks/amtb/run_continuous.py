@@ -95,9 +95,17 @@ def run_service(
     timeout_s=600,
     service_sink=None,
     status_rpc=common.RPC,
+    injection_window=None,
 ):
+    common.require(
+        injection_window is None or type(injection_window) in (int, float) and 0 < injection_window < timeout_s,
+        "Injection window must be finite, positive and below the complete-service timeout",
+    )
     common.require(not llm.llm_engine.has_unfinished_requests(), "A service must start after native retirement")
     service = {"label": label, "requests": [], "completed": False, "mode": "open" if arrivals else "closed"}
+    window = None if injection_window is None else {"duration_s": injection_window, "ended": False}
+    if window is not None:
+        service["injection_window"] = window
     if service_sink is not None:
         service_sink.append(service)
     before = llm.collective_rpc(status_rpc, timeout=30, kwargs={"synchronize": False})
@@ -105,11 +113,47 @@ def run_service(
     engine, live, next_index = llm.llm_engine, {}, 0
     external_to_record, outputs_by_group = {}, {}
     start = time.perf_counter()
+
+    def close_window(elapsed):
+        if window is None or window["ended"] or elapsed < injection_window:
+            return
+        pending = rows[next_index:]
+        window.update(
+            ended=True,
+            cutoff_observed_s=elapsed,
+            cutoff_observation_delay_s=elapsed - injection_window,
+            accepted_requests=next_index,
+            completed_requests=sum(r.get("finished_s", float("inf")) < injection_window for r in service["requests"]),
+            client_outstanding_ids=sorted(live),
+            not_injected_groups=[r["group"] for r in pending],
+            due_not_injected_groups=[
+                r["group"]
+                for index, r in enumerate(pending, next_index)
+                if arrivals is None or arrivals[index] < injection_window
+            ],
+            future_arrival_groups=[
+                r["group"]
+                for index, r in enumerate(pending, next_index)
+                if arrivals is not None and arrivals[index] >= injection_window
+            ],
+            source_exhausted=not pending,
+            chunk_visible_returned_token_ids_including_terminal=sum(
+                len(r.get("window_visible_token_ids", ())) for r in service["requests"]
+            ),
+        )
+
     try:
-        while next_index < len(rows) or live:
+        while next_index < len(rows) or live or window is not None and not window["ended"]:
             elapsed = time.perf_counter() - start
             common.require(elapsed <= timeout_s, "Service timed out; preserve all outstanding requests")
-            while next_index < len(rows):
+            close_window(elapsed)
+            if window is not None and window["ended"] and not live:
+                break
+            while next_index < len(rows) and (window is None or not window["ended"]):
+                if window is not None:
+                    close_window(time.perf_counter() - start)
+                    if window["ended"]:
+                        break
                 if arrivals is None:
                     if len(live) >= concurrency:
                         break
@@ -131,20 +175,36 @@ def run_service(
                 prompt = {"prompt_token_ids": common.render(tokenizer, row)}
                 record["rendered_input_ids"] = prompt["prompt_token_ids"]
                 params = sampling_class(temperature=0, max_tokens=row["sampling"]["max_tokens"])
+                if window is not None:
+                    # Injection is decided at add_request call start, never after a slow render.
+                    record["enqueue_started_s"] = time.perf_counter() - start
+                    if record["enqueue_started_s"] >= injection_window:
+                        service["requests"].pop()  # Rendered work was never accepted by the engine.
+                        close_window(record["enqueue_started_s"])
+                        break
                 internal_id = engine.add_request(request_id, prompt, params)
                 record.update(internal_id=internal_id, enqueue_s=time.perf_counter() - start)
                 record["ingress_delay_s"] = record["enqueue_s"] - scheduled
                 live[request_id] = row["group"]
                 external_to_record[request_id] = record
                 next_index += 1
+            if window is not None:
+                close_window(time.perf_counter() - start)
             if not live:
-                if next_index < len(rows):
+                if window is not None and not window["ended"]:
+                    wake = injection_window
+                    if arrivals is not None and next_index < len(rows):
+                        wake = min(wake, arrivals[next_index])
+                    time.sleep(max(0, min(wake - (time.perf_counter() - start), 0.05)))
+                elif window is None and next_index < len(rows):
                     time.sleep(max(0, min(arrivals[next_index] - (time.perf_counter() - start), 0.05)))
                 continue
             # A blocking step must not outlive either the next external arrival
             # or the service deadline, including after the final arrival.
             delay = max(0, timeout_s - (time.perf_counter() - start))
-            if arrivals is not None and next_index < len(rows):
+            if window is not None and not window["ended"]:
+                delay = min(delay, max(0, injection_window - (time.perf_counter() - start)))
+            if arrivals is not None and next_index < len(rows) and (window is None or not window["ended"]):
                 delay = min(delay, max(0, arrivals[next_index] - (time.perf_counter() - start)))
             if not wait_for_output(engine, delay):
                 continue
@@ -153,6 +213,14 @@ def run_service(
                 common.require(rid in live, "Unknown or repeated output ownership")
                 record = external_to_record[rid]
                 now = time.perf_counter() - start
+                if window is not None:
+                    close_window(now)
+                    if now < injection_window:
+                        common.require(len(output.outputs) == 1, "One cumulative greedy chunk required")
+                        visible = list(output.outputs[0].token_ids)
+                        previous = record.get("window_visible_token_ids", [])
+                        common.require(visible[: len(previous)] == previous, "Cumulative chunk token history changed")
+                        record["window_visible_token_ids"] = visible
                 record.setdefault("first_chunk_s", now)
                 # Chunk delivery is observed; this does not claim per-token ITL.
                 record["chunks"] = record.get("chunks", 0) + 1
@@ -165,9 +233,12 @@ def run_service(
                     outputs_by_group[live[rid]] = record["output"]
                     del live[rid]
         service["client_all_delivered_s"] = time.perf_counter() - start
+        if window is not None:
+            service["client_all_delivered_s"] = max((r["finished_s"] for r in service["requests"]), default=0)
         service["retirement"] = common.retire(llm, rpc=status_rpc)
         service["counter_deltas_by_TP"] = common.counter_delta(before, service["retirement"]["both_TP_drain"])
-        common.require(len(outputs_by_group) == len(rows), "The complete request set must finish")
+        expected = len(rows) if window is None else next_index
+        common.require(len(outputs_by_group) == expected, "The complete accepted request set must finish")
         service["completed"] = True
         return service
     finally:
@@ -175,13 +246,24 @@ def run_service(
         service["submitted"] = next_index
         service["client_outstanding_ids"] = sorted(live)
         service["not_submitted_groups"] = [r["group"] for r in rows[next_index:]]
+        if window is not None and service["completed"]:
+            window["accepted_set_complete_wall_s"] = service["complete_hot_wall_s"]
+            window["post_window_complete_drain_s"] = max(0, service["complete_hot_wall_s"] - injection_window)
 
 
 def qualify_service(service, rows, eos_ids, reference):
     """Offline output checks; successful completion alone is insufficient."""
     common.require(service["completed"], "Incomplete services cannot qualify")
     by_group, oracle = {r["group"]: r for r in rows}, common.oracle_module()
-    common.require({r["group"] for r in service["requests"]} == set(by_group), "Request set changed")
+    window = service.get("injection_window")
+    expected = rows if window is None else rows[: service["submitted"]]
+    common.require({r["group"] for r in service["requests"]} == {r["group"] for r in expected}, "Request set changed")
+    if window is not None:
+        common.require(window["ended"], "Injection window did not finish")
+        common.require(
+            service["not_submitted_groups"] == [r["group"] for r in rows[service["submitted"] :]],
+            "Uninjected request set changed",
+        )
     for record in service["requests"]:
         output, row = record["output"], by_group[record["group"]]
         common.require(output["finished"] and len(output["outputs"]) == 1, "One finished greedy output required")
@@ -195,12 +277,18 @@ def qualify_service(service, rows, eos_ids, reference):
         common.require(terminal is None or terminal == len(ids) - 1, "Output continues beyond EOS")
         common.require(len(ids) <= row["sampling"]["max_tokens"], "Output exceeds the frozen cap")
         record["output_tokens_before_terminal"] = len(ids) if terminal is None else terminal
+        if window is not None:
+            visible = record.get("window_visible_token_ids", [])
+            common.require(ids[: len(visible)] == visible, "Window chunk is not a cumulative final-output prefix")
+            record["window_visible_output_tokens"] = min(len(visible), record["output_tokens_before_terminal"])
         record["oracle"] = oracle.grade(row["text"], answer["text"])
         common.require(record["oracle"]["passed"], "Exact CSV transformation failed")
         signature = {k: answer[k] for k in ("output_token_ids", "text", "finish_reason", "stop_reason")}
         key = tuple(record["rendered_input_ids"])
         common.require(key not in reference or reference[key] == signature, "Same-input greedy output differs")
         reference[key] = signature
+    if window is not None:
+        window["chunk_visible_output_tokens"] = sum(r["window_visible_output_tokens"] for r in service["requests"])
 
 
 def summarize(service):
@@ -214,7 +302,7 @@ def summarize(service):
             old = by_id.get(old_id)
             if old and new.get("first_chunk_s", float("inf")) < old["finished_s"]:
                 overlap.append({"new": new["group"], "old": old["group"]})
-    return {
+    summary = {
         "label": service["label"],
         "completed": service["completed"],
         "request_count": len(completed),
@@ -225,6 +313,12 @@ def summarize(service):
         "overlap_pairs_from_ordered_client_chunks": overlap,
         "max_ingress_delay_s": max((r["ingress_delay_s"] for r in completed), default=None),
     }
+    if "injection_window" in service:
+        summary["injection_window"] = dict(service["injection_window"])
+        summary["injection_window"]["chunk_visible_token_per_s"] = (
+            service["injection_window"]["chunk_visible_output_tokens"] / service["injection_window"]["duration_s"]
+        )
+    return summary
 
 
 def decoding_options(args, config):
@@ -257,6 +351,10 @@ def execute(args):
         args.model and (args.draft or args.target_only) and args.output, "Explicit model, data, output required"
     )
     common.require(0 < args.timeout < float("inf"), "Finite positive service timeout required")
+    common.require(
+        args.injection_window is None or 0 < args.injection_window < args.timeout,
+        "Injection window must be finite, positive and below --timeout",
+    )
     plans = load_plan(args)
     warm_rows = load_requests(args.warmup_file) if args.warmup_file else plans[0]["rows"]
     common.require(1 <= args.warmup_requests <= len(warm_rows), "Nonempty warmup required")
@@ -349,6 +447,7 @@ def execute(args):
                     timeout_s=args.timeout,
                     service_sink=raw["services"],
                     status_rpc=status_rpc,
+                    injection_window=args.injection_window,
                 )
                 service.update(band=plan["label"], repeat=repeat, request_file_sha256=plan["request_file_sha256"])
                 # Offline correctness is not part of per-request production execution.
@@ -394,6 +493,11 @@ def main(argv=None):
     )
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument(
+        "--injection-window",
+        type=float,
+        help="Stop new enqueues after this many seconds, then drain; must be below --timeout",
+    )
     args = parser.parse_args(argv)
     if not args.run:
         print(json.dumps({"model_loaded": False, "plan": vars(args)}))

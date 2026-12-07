@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Frontend replay tests; no model imports and no throughput assertions."""
+"""Frontend replay/accounting tests; no model imports or performance claims."""
 
 import importlib.util
 import json
@@ -50,6 +50,43 @@ class Engine:
         return outputs
 
 
+class ReplayClock:
+    def __init__(self):
+        self.value = 0.0
+
+    def now(self):
+        return self.value
+
+    def sleep(self, seconds):
+        self.value += seconds
+
+    def wait(self, engine, timeout):
+        if engine.next_output_s > self.value + timeout:
+            self.sleep(timeout)
+            return False
+        self.value = max(self.value, engine.next_output_s)
+        return True
+
+
+class TimedEngine(Engine):
+    def __init__(self, clock):
+        super().__init__()
+        self.clock, self.next_output_s, self.emitted, self.inputs = clock, 1.0, {}, {}
+
+    def add_request(self, request_id, prompt, params):
+        self.emitted[request_id] = 0
+        self.inputs[request_id] = prompt["prompt_token_ids"]
+        return super().add_request(request_id, prompt, params)
+
+    def step(self):
+        outputs = super().step()
+        self.next_output_s = self.clock.now() + 1.0
+        for output in outputs:
+            self.emitted[output.request_id] += 1
+            output.outputs = [SimpleNamespace(token_ids=list(range(7, 7 + self.emitted[output.request_id])))]
+        return outputs
+
+
 class ContinuousReplayTests(unittest.TestCase):
     def service(self, fail=False):
         engine = Engine(fail)
@@ -79,6 +116,121 @@ class ContinuousReplayTests(unittest.TestCase):
         self.assertIn("test/long", engine.joined[3][1])
         self.assertEqual(1, retire.call_count)  # No cohort drain before replacement.
         self.assertFalse(result["client_outstanding_ids"])
+        self.assertNotIn("injection_window", result)
+
+    def window_service(self, rows, arrivals=None, slow_render=None):
+        clock = ReplayClock()
+        engine = TimedEngine(clock)
+        llm = SimpleNamespace(llm_engine=engine, collective_rpc=lambda *a, **kw: [])
+        rows = [dict(row, text=str(row["duration"])) for row in rows]
+
+        def render(_tokenizer, row):
+            if row["group"] == slow_render:
+                clock.sleep(2.5)
+            return [row["duration"]]
+
+        def returned(output):
+            return {
+                "finished": output.finished,
+                "input_token_ids": engine.inputs[output.request_id],
+                "outputs": [
+                    {
+                        "output_token_ids": output.outputs[0].token_ids,
+                        "text": "result",
+                        "finish_reason": "stop",
+                        "stop_reason": None,
+                    }
+                ],
+            }
+
+        def drain(_llm, **kwargs):
+            self.assertFalse(engine.active)
+            clock.sleep(0.2)
+            return {"both_TP_drain": [{"rank": 0}, {"rank": 1}]}
+
+        with (
+            patch.multiple(common, render=render, returned_request=returned, counter_delta=lambda *a: []),
+            patch.object(common, "retire", side_effect=drain) as retirement,
+            patch.object(common, "oracle_module", return_value=SimpleNamespace(grade=lambda *a: {"passed": True})),
+            patch.object(replay.time, "perf_counter", clock.now),
+            patch.object(replay.time, "sleep", clock.sleep),
+            patch.object(replay, "wait_for_output", clock.wait),
+        ):
+            service = replay.run_service(
+                llm,
+                None,
+                lambda **kwargs: kwargs,
+                rows,
+                label="window",
+                concurrency=2,
+                arrivals=arrivals,
+                injection_window=2.5,
+            )
+            replay.qualify_service(service, rows, {99}, {})
+            summary = replay.summarize(service)
+        self.assertEqual(1, retirement.call_count)
+        self.assertEqual([0, 1], [r["rank"] for r in service["retirement"]["both_TP_drain"]])
+        return engine, service, summary
+
+    def test_injection_window_stops_closed_refill_and_drains_every_accepted_request(self):
+        _, _, rows = self.service()
+        rows.append({"group": "short4", "duration": 1, "sampling": {"max_tokens": 16}})
+        engine, service, summary = self.window_service(rows)
+        window = service["injection_window"]
+        self.assertEqual(4, len(engine.joined))
+        self.assertEqual(["short4"], service["not_submitted_groups"])
+        self.assertEqual(["window/long", "window/short3"], window["client_outstanding_ids"])
+        self.assertEqual(
+            (4, 2, 4),
+            (window["accepted_requests"], window["completed_requests"], window["chunk_visible_output_tokens"]),
+        )
+        self.assertTrue(all(r["enqueue_started_s"] < 2.5 for r in service["requests"]))
+        self.assertAlmostEqual(6.2, window["accepted_set_complete_wall_s"])
+        self.assertAlmostEqual(3.7, window["post_window_complete_drain_s"])
+        self.assertEqual(4, summary["request_count"])
+        self.assertAlmostEqual(4 / 2.5, summary["injection_window"]["chunk_visible_token_per_s"])
+        self.assertFalse(service["client_outstanding_ids"])
+
+    def test_open_window_keeps_external_arrivals_and_rendering_backlog(self):
+        _, _, rows = self.service()
+        rows.append({"group": "short4", "duration": 1, "sampling": {"max_tokens": 16}})
+        arrivals = [0, 0.5, 2.0, 2.5, 4.0]
+        engine, service, _ = self.window_service(rows, arrivals, slow_render="short1")
+        window = service["injection_window"]
+        self.assertEqual([0, 0.5, 2.0, 2.5, 4.0], arrivals)
+        self.assertEqual(1, len(engine.joined))
+        self.assertEqual(["short1", "short2"], window["due_not_injected_groups"])
+        self.assertEqual(["short3", "short4"], window["future_arrival_groups"])
+        self.assertEqual(["short1", "short2", "short3", "short4"], service["not_submitted_groups"])
+        self.assertAlmostEqual(0.5, window["cutoff_observation_delay_s"])
+        self.assertEqual((0, 0), (window["completed_requests"], window["chunk_visible_output_tokens"]))
+        self.assertFalse(window["source_exhausted"])
+        self.assertFalse(engine.active)
+
+    def test_fixed_window_retains_idle_tail_after_source_exhaustion(self):
+        rows = [{"group": "only", "duration": 1, "sampling": {"max_tokens": 16}}]
+        _, service, _ = self.window_service(rows)
+        window = service["injection_window"]
+        self.assertTrue(window["source_exhausted"])
+        self.assertEqual(1, window["completed_requests"])
+        self.assertAlmostEqual(1.0, service["client_all_delivered_s"])
+        self.assertAlmostEqual(2.7, service["complete_hot_wall_s"])
+        self.assertAlmostEqual(0.2, window["post_window_complete_drain_s"])
+
+    def test_no_arrival_before_window_keeps_whole_uninjected_population(self):
+        rows = [{"group": "later", "duration": 1, "sampling": {"max_tokens": 16}}]
+        engine, service, summary = self.window_service(rows, [3.0])
+        self.assertFalse(engine.joined)
+        self.assertEqual(["later"], service["not_submitted_groups"])
+        self.assertEqual(0, summary["request_count"])
+        self.assertEqual(["later"], service["injection_window"]["future_arrival_groups"])
+
+    def test_invalid_injection_window_is_rejected_before_enqueue(self):
+        engine, llm, rows = self.service()
+        for duration in (0, -1, float("nan"), float("inf"), True, 600):
+            with self.subTest(duration=duration), self.assertRaisesRegex(ValueError, "Injection window"):
+                replay.run_service(llm, None, None, rows, label="invalid", concurrency=2, injection_window=duration)
+        self.assertFalse(engine.joined)
 
     def test_engine_error_preserves_partial_and_waiting_requests(self):
         _, llm, rows = self.service(fail=True)
@@ -169,6 +321,14 @@ class ContinuousReplayTests(unittest.TestCase):
                 replay.qualify_service(service, rows, {99}, reference)
             answer["output_token_ids"] = [7, 9, 99]
             with self.assertRaisesRegex(ValueError, "greedy output differs"):
+                replay.qualify_service(service, rows, {99}, reference)
+            answer["output_token_ids"] = [7, 8, 99]
+            record["window_visible_token_ids"] = [7, 8, 99]
+            service.update(injection_window={"ended": True}, submitted=1, not_submitted_groups=[])
+            replay.qualify_service(service, rows, {99}, reference)
+            self.assertEqual(2, service["injection_window"]["chunk_visible_output_tokens"])
+            record["window_visible_token_ids"] = [7, 9]
+            with self.assertRaisesRegex(ValueError, "cumulative final-output prefix"):
                 replay.qualify_service(service, rows, {99}, reference)
 
 
