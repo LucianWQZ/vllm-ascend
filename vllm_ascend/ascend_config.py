@@ -407,7 +407,8 @@ class TreeSpecConfig:
     budget: int = Field(ge=1, le=128, strict=True)
     candidate_size: Literal[64] = 64
     amtb: Literal["OFF", "ON"] = "OFF"
-    amtb_profile: Literal["finite8_15_32_v1"] | None = None
+    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
+    amtb_fixed_budget: Literal[15] | None = None
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         if not vllm_config.use_v2_model_runner:
@@ -436,7 +437,9 @@ class TreeSpecConfig:
             raise ValueError("MegaTree does not support decode context parallelism")
 
         if self.amtb == "ON" and self.amtb_profile is None:
-            raise ValueError("AMTB ON requires an explicit supported finite8 profile")
+            raise ValueError("AMTB ON requires an explicit supported profile")
+        if self.amtb_fixed_budget is not None and self.amtb_profile != "continuous_v2":
+            raise ValueError("An AMTB fixed action is restricted to the continuous profile")
         if self.amtb_profile is not None:
             scheduler = vllm_config.scheduler_config
             cache = vllm_config.cache_config

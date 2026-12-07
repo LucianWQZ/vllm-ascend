@@ -242,7 +242,7 @@ class NativeKV:
         return None
 
 
-def fixture(mamba, pool_size=2025):
+def fixture(mamba, pool_size=2025, *, continuous=False):
     pool = Pool(pool_size)
     managers = []
     for index in range(15):
@@ -288,7 +288,8 @@ def fixture(mamba, pool_size=2025):
         Tokens,
     )
     with patch.object(reservation, "_native_types", return_value=types):
-        helper = reservation.AdaptiveTreeReservation(kv)
+        helper = (reservation.AdaptiveTreeReservation(kv, continuous=True) if continuous
+                  else reservation.AdaptiveTreeReservation(kv))
     return kv, helper, [Request(str(i)) for i in range(8)]
 
 

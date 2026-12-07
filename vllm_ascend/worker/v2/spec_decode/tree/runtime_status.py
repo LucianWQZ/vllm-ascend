@@ -90,6 +90,11 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         counters=None if counters is None else counters.snapshot(),
         proposal_r_budget_histogram={} if controller is None else dict(controller.histogram),
         cohort_index=None if controller is None else controller.cohort_index,
+        continuous_lifecycle=(None if controller is None or not hasattr(controller, "joined_prefills") else dict(
+            fixed_budget=controller.fixed_budget,
+            joined_prefills=controller.joined_prefills,
+            slot_reuses=controller.slot_reuses,
+        )),
         loaded_speculator_source=spec.propose.__func__.__code__.co_filename,
         loaded_builder_source=spec.tree_builder.build.__func__.__code__.co_filename,
         loaded_handler_source=type(handler).set_draft_tokens.__code__.co_filename,

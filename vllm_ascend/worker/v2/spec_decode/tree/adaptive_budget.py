@@ -16,6 +16,7 @@ NARROW_BUDGET = 15
 WIDE_BUDGET = 32
 MAX_WIDE_OWNERS = 4
 STORAGE_CAPACITY = 48
+CONTINUOUS_PROFILE = "continuous_v2"
 
 
 def select_budget(rows: int | None, has_prefill: bool | None) -> int:
@@ -171,3 +172,93 @@ class AdaptiveTreeBudget:
         self.failed = True
         self.active = self.completed = None
         self.built = False
+
+
+class ContinuousTreeBudget(AdaptiveTreeBudget):
+    """Freeze proposals while allowing isolated prefills among live decodes.
+
+    A request keeps its published tree length until its next actual proposal;
+    another request's prefill cannot change that length. Request slots may be
+    reused only after native worker removal, with a fresh local generation.
+    The first implementation uses a fixed qualified budget. Load-dependent
+    selection is added separately from lifecycle qualification.
+    """
+
+    def __init__(self, fixed_budget: int = NARROW_BUDGET):
+        super().__init__()
+        if type(fixed_budget) is not int or fixed_budget != NARROW_BUDGET:
+            raise ValueError("Continuous lifecycle qualification currently requires fixed 15")
+        self.fixed_budget = fixed_budget
+        self._live_slots: dict[str, int] = {}
+        self._slot_generations: dict[int, int] = {}
+        self._request_generations: dict[str, tuple[int, int]] = {}
+        self._publications: dict[str, tuple[int, int, int]] = {}
+        self.joined_prefills = 0
+        self.slot_reuses = 0
+
+    def begin(self, batch, residents: Mapping[str, int], pending_ids: set[str], cached_ids: set[str]) -> BudgetDecision:
+        self._require(not self.failed, "AMTB failed; restart the worker before reuse")
+        self._require(self.active is None and self.completed is None, "Unconsumed AMTB proposal")
+        self._require(not pending_ids, "Earlier tree publication is still pending")
+        self._require(not getattr(batch, "is_dummy", False), "AMTB does not support graph capture")
+        self._require(not batch.has_structured_output_reqs, "AMTB does not support structured decoding")
+        rows, prefill = batch.num_reqs, batch.has_prefill
+        self._require(type(rows) is int and 1 <= rows <= COHORT_SIZE, "Invalid proposal request count")
+        self._require(type(prefill) is bool, "Missing actual host prefill flag")
+        self._require(
+            type(batch.num_tokens) is int and batch.num_tokens > 0
+            and type(batch.num_tokens_after_padding) is int
+            and batch.num_tokens_after_padding >= batch.num_tokens
+            and type(batch.num_reqs_after_padding) is int
+            and rows <= batch.num_reqs_after_padding <= COHORT_SIZE,
+            "Invalid current Target execution shape",
+        )
+        request_ids = tuple(batch.req_ids[:rows])
+        slots = tuple(int(slot) for slot in batch.idx_mapping_np[:rows])
+        resident_ids = set(residents)
+        self._require(
+            len(request_ids) == len(slots) == len(set(request_ids)) == len(set(slots)) == rows
+            and len(set(residents.values())) == len(residents)
+            and all(slot >= 0 and residents.get(req) == slot for req, slot in zip(request_ids, slots)),
+            "AMTB proposal request/slot mapping changed",
+        )
+        # Host request removal is the worker's native slot retirement boundary.
+        for req in self._live_slots.keys() - resident_ids:
+            self._request_generations.pop(req, None)
+            self._publications.pop(req, None)
+        self._live_slots = {req: slot for req, slot in self._live_slots.items() if req in resident_ids}
+        self._require(
+            all(residents[req] == slot for req, slot in self._live_slots.items()),
+            "A live request changed its native slot",
+        )
+        self._require(cached_ids <= resident_ids, "Retired request retains a tree publication")
+        if prefill:
+            self._require(rows == 1, "AMTB requires isolated complete prefills")
+            req, slot = request_ids[0], slots[0]
+            self._require(req not in self._live_slots, "Duplicate continuous prefill")
+            previous = self._slot_generations.get(slot, 0)
+            self._slot_generations[slot] = previous + 1
+            self._request_generations[req] = (slot, previous + 1)
+            self.joined_prefills += int(bool(self._live_slots))
+            self.slot_reuses += int(previous > 0)
+            self._live_slots[req] = slot
+        else:
+            self._require(
+                all(self._live_slots.get(req) == slot for req, slot in zip(request_ids, slots)),
+                "Decode request has no native completed prefill",
+            )
+        self.generation += 1
+        self.active = BudgetDecision(self.generation, id(batch), request_ids, slots, self.fixed_budget)
+        self.built = False
+        return self.active
+
+    def publish(self, batch, residents: Mapping[str, int], *, skipped: bool) -> BudgetDecision:
+        decision = super().publish(batch, residents, skipped=skipped)
+        for req, slot in zip(decision.request_ids, decision.slots):
+            self._require(self._request_generations.get(req, (None,))[0] == slot, "Stale request generation")
+            self._publications[req] = (decision.budget, slot, decision.generation)
+        return decision
+
+    def publication_matches(self, req: str, budget: int, slot: int, generation: int) -> bool:
+        """Validate a request-local publication, not the latest batch counter."""
+        return self._publications.get(req) == (budget, slot, generation) and self._live_slots.get(req) == slot

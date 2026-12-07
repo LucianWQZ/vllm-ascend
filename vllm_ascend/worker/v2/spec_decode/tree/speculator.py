@@ -12,7 +12,11 @@ from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.worker.v2.spec_decode.dflash.speculator import (
     AscendDFlashSpeculator,
 )
-from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import AdaptiveTreeBudget
+from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import (
+    CONTINUOUS_PROFILE,
+    AdaptiveTreeBudget,
+    ContinuousTreeBudget,
+)
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
@@ -34,7 +38,13 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         tree_cfg = get_ascend_config().tree_spec_config
         assert tree_cfg is not None
         self.tree_config = tree_cfg
-        self.adaptive_budget = AdaptiveTreeBudget(tree_cfg.amtb_profile) if tree_cfg.amtb == "ON" else None
+        self.adaptive_budget = None
+        if tree_cfg.amtb == "ON":
+            self.adaptive_budget = (
+                ContinuousTreeBudget(tree_cfg.amtb_fixed_budget or 15)
+                if tree_cfg.amtb_profile == CONTINUOUS_PROFILE
+                else AdaptiveTreeBudget(tree_cfg.amtb_profile)
+            )
         self.tree_draft_tokens_handler = None
         self.budget = tree_cfg.budget
         self.candidate_size = tree_cfg.candidate_size

@@ -35,6 +35,7 @@ class TreeScheduler(Scheduler):
             if not isinstance(manager.kv_cache_spec, MambaSpec)
         )
         self._tree_finite_profile = False
+        self._tree_continuous_profile = False
         self._tree_schedule_failed = None
         self._amtb_reservation = None
         self._amtb_cohort_sequence = 0
@@ -44,13 +45,16 @@ class TreeScheduler(Scheduler):
         if profile is None:
             require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
             return
-        require(profile == PROFILE, "Unsupported finite8 profile")
+        require(profile in (PROFILE, "continuous_v2"), "Unsupported tree lifecycle profile")
+        self._tree_continuous_profile = profile == "continuous_v2"
         self._tree_finite_profile = True
         validate_native_controls(self)
         validate_scope(self)
         if mode == "ON":
             require(self.tree_budget == 48, "Adaptive reservations require native C48")
-            self._amtb_reservation = AdaptiveTreeReservation(self.kv_cache_manager)
+            self._amtb_reservation = AdaptiveTreeReservation(
+                self.kv_cache_manager, continuous=True
+            ) if self._tree_continuous_profile else AdaptiveTreeReservation(self.kv_cache_manager)
             # Explicit instance dispatch; the helper retains the original bound
             # native allocator and calls it once. No class hook is installed.
             self.kv_cache_manager.allocate_slots = self._amtb_reservation.allocate_slots
@@ -61,7 +65,7 @@ class TreeScheduler(Scheduler):
             try:
                 validate_scope(self)
                 helper = self._amtb_reservation
-                if helper is not None and helper.active_cohort is None:
+                if helper is not None and not self._tree_continuous_profile and helper.active_cohort is None:
                     require(not self.running, "Running requests outside an explicit finite8 cohort")
                     if self.waiting and getattr(self._pause_state, "name", None) == "UNPAUSED":
                         require(len(self.waiting) == 8, "A new finite8 cohort requires exactly eight waiting requests")
@@ -95,9 +99,9 @@ class TreeScheduler(Scheduler):
         try:
             result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
             helper = self._amtb_reservation
-            if helper is not None and helper.active_cohort is not None:
+            if helper is not None and (self._tree_continuous_profile or helper.active_cohort is not None):
                 helper.on_request_finished(request.request_id)
-                if helper.active_cohort is None:
+                if not self._tree_continuous_profile and helper.active_cohort is None:
                     logger.info("AMTB finite8 native retirement: %s", helper.last_cohort_receipt)
             return result
         except BaseException as exc:

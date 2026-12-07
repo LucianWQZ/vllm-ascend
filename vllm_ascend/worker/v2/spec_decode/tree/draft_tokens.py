@@ -30,6 +30,8 @@ class TreeDraftTokensHandler(DraftTokensHandler):
         self.req_states = req_states
         self.speculator = speculator
         self._pending_counts: dict[str, tuple[int, int, int]] = {}
+        controller = None if speculator is None else speculator.adaptive_budget
+        self._publication_matches = getattr(controller, "publication_matches", None)
         if speculator is not None:
             speculator.tree_draft_tokens_handler = self
 
@@ -67,7 +69,11 @@ class TreeDraftTokensHandler(DraftTokensHandler):
                     if (
                         self.req_states.req_id_to_index.get(req) != slot
                         or self._draft_tokens_by_req.get(req) != budget
-                        or generation != controller.generation
+                        or not (
+                            self._publication_matches(req, budget, slot, generation)
+                            if self._publication_matches is not None
+                            else generation == controller.generation
+                        )
                     ):
                         raise RuntimeError("AMTB publication changed before scheduler consumption")
                 result = super().get_draft_tokens()

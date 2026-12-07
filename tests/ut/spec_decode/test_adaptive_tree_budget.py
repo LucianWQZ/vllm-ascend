@@ -279,6 +279,8 @@ def _production_chain(mode="ON"):
     namespace = {
         "torch": torch,
         "AdaptiveTreeBudget": AdaptiveTreeBudget,
+        "CONTINUOUS_PROFILE": _BUDGET.CONTINUOUS_PROFILE,
+        "ContinuousTreeBudget": _BUDGET.ContinuousTreeBudget,
         "logger": Mock(),
         "TreeLayout": lambda **fields: SimpleNamespace(**fields),
         "TreeGraphStats": Mock,
@@ -287,7 +289,7 @@ def _production_chain(mode="ON"):
     builder_path = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/mega_tree_builder.py"
     _exec_ast([_selected_class(builder_path, "DFlash2MegaTreeBuilder")], builder_path, namespace)
     cfg = SimpleNamespace(
-        amtb=mode, amtb_profile="finite8_15_32_v1" if mode == "ON" else None, budget=48, candidate_size=64
+        amtb=mode, amtb_profile="finite8_15_32_v1" if mode == "ON" else None, budget=48, candidate_size=64, amtb_fixed_budget=None
     )
     namespace["get_ascend_config"] = lambda: SimpleNamespace(tree_spec_config=cfg)
 
@@ -570,7 +572,7 @@ class TestActualAdaptivePublication(unittest.TestCase):
         namespace = {}
         _exec_ast([_selected_class(path, "TreeSpecConfig", ("validate_runtime",))], path, namespace)
         validate = namespace["TreeSpecConfig"].validate_runtime
-        cfg = SimpleNamespace(amtb="ON", amtb_profile="finite8_15_32_v1", budget=48)
+        cfg = SimpleNamespace(amtb="ON", amtb_profile="finite8_15_32_v1", budget=48, amtb_fixed_budget=None)
         spec = SimpleNamespace(
             draft_model_config=SimpleNamespace(architectures=["DFlash2DraftModel"]),
             use_dflash=lambda: True,
