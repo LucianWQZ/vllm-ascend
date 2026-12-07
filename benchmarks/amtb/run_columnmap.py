@@ -123,7 +123,9 @@ def identity(llm, role):
     return rows
 
 
-def source_identity(worker_rows):
+def source_identity(
+    worker_rows, *, source_keys=("loaded_speculator_source", "loaded_builder_source", "loaded_handler_source")
+):
     """Offline identity audit, once before warmup; never a per-step hash."""
     import vllm
 
@@ -131,7 +133,7 @@ def source_identity(worker_rows):
 
     files = {str(vllm.__file__), str(vllm_ascend.__file__)}
     for row in worker_rows:
-        files.update(row[key] for key in ("loaded_speculator_source", "loaded_builder_source", "loaded_handler_source"))
+        files.update(row[key] for key in source_keys)
     result = []
     for filename in sorted(files):
         path = Path(filename).resolve()
@@ -162,12 +164,12 @@ def source_identity(worker_rows):
     }
 
 
-def retire(llm):
+def retire(llm, *, rpc=RPC):
     """Read native ownership first, then synchronize on each worker, never client."""
     start, trace, empty_ranks = time.perf_counter(), [], set()
     require(not llm.llm_engine.has_unfinished_requests(), "Frontend still has unfinished requests")
     for _ in range(8):
-        rows = llm.collective_rpc(RPC, timeout=30, kwargs={"synchronize": False})
+        rows = llm.collective_rpc(rpc, timeout=30, kwargs={"synchronize": False})
         require(len(rows) == 2 and {r["rank"] for r in rows} == {0, 1}, "Missing/duplicate TP rank")
         current = set()
         for row in rows:
@@ -190,7 +192,7 @@ def retire(llm):
         require(time.perf_counter() - start < 5, "Native retirement timed out")
         time.sleep(0.01)
     require(len(empty_ranks) == 2, "Native ownership/pending copies did not retire")
-    drained = llm.collective_rpc(RPC, timeout=30, kwargs={"synchronize": True})
+    drained = llm.collective_rpc(rpc, timeout=30, kwargs={"synchronize": True})
     require(len(drained) == 2 and {r["rank"] for r in drained} == {0, 1}, "Drain must cover both TP ranks")
     for row in drained:
         require(row["failed"] is False and not any(row["counts"].values()), "State remains after worker drain")

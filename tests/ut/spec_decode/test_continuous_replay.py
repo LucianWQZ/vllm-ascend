@@ -4,6 +4,7 @@
 
 import importlib.util
 import json
+import queue
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,8 @@ SPEC.loader.exec_module(replay)
 class Engine:
     def __init__(self, fail=False):
         self.active, self.joined, self.tick, self.fail = {}, [], 0, fail
+        self.engine_core = SimpleNamespace(outputs_queue=queue.Queue())
+        self.engine_core.outputs_queue.put("ready")
 
     def has_unfinished_requests(self):
         return bool(self.active)
@@ -62,7 +65,7 @@ class ContinuousReplayTests(unittest.TestCase):
             common,
             render=lambda tokenizer, row: [row["duration"]],
             returned_request=lambda output: {"request_id": output.request_id},
-            retire=lambda llm: {"both_TP_drain": []},
+            retire=lambda llm, **kwargs: {"both_TP_drain": []},
             counter_delta=lambda before, after: [],
         )
 
@@ -100,6 +103,37 @@ class ContinuousReplayTests(unittest.TestCase):
             path.write_text(json.dumps([{"group": "b", "at_s": 0}, {"group": "a", "at_s": 1}]))
             with self.assertRaisesRegex(ValueError, "order"):
                 replay.arrival_times(path, rows)
+
+    def test_stalled_frontend_wait_obeys_deadline_and_keeps_pending_work(self):
+        engine, llm, rows = self.service()
+        engine.engine_core.outputs_queue.get_nowait()
+        sink = []
+        with self.patches(), self.assertRaisesRegex(ValueError, "timed out"):
+            replay.run_service(
+                llm,
+                None,
+                lambda **kwargs: kwargs,
+                rows,
+                label="stalled",
+                concurrency=2,
+                timeout_s=0.01,
+                service_sink=sink,
+            )
+        self.assertEqual(0, engine.tick)
+        self.assertEqual(2, sink[0]["submitted"])
+        self.assertEqual(2, len(sink[0]["client_outstanding_ids"]))
+        self.assertFalse(sink[0]["completed"])
+
+    def test_auxiliary_target_only_cannot_keep_tree_configuration(self):
+        args = SimpleNamespace(
+            target_only=True, amtb="OFF", fixed_budget=None, calibration_profile=None, hard_budget_cap=None
+        )
+        self.assertEqual(
+            {"speculative_config": None, "additional_config": {}}, replay.decoding_options(args, {"budget": 48})
+        )
+        args.amtb = "ON"
+        with self.assertRaisesRegex(ValueError, "cannot enable tree"):
+            replay.decoding_options(args, {})
 
     def test_load_plan_uses_relative_paths_and_real_concurrency_limit(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -84,13 +84,23 @@ def wait_for_output(engine, timeout):
 
 
 def run_service(
-    llm, tokenizer, sampling_class, rows, *, label, concurrency, arrivals=None, timeout_s=600, service_sink=None
+    llm,
+    tokenizer,
+    sampling_class,
+    rows,
+    *,
+    label,
+    concurrency,
+    arrivals=None,
+    timeout_s=600,
+    service_sink=None,
+    status_rpc=common.RPC,
 ):
     common.require(not llm.llm_engine.has_unfinished_requests(), "A service must start after native retirement")
     service = {"label": label, "requests": [], "completed": False, "mode": "open" if arrivals else "closed"}
     if service_sink is not None:
         service_sink.append(service)
-    before = llm.collective_rpc(common.RPC, timeout=30, kwargs={"synchronize": False})
+    before = llm.collective_rpc(status_rpc, timeout=30, kwargs={"synchronize": False})
     service["runtime_before_by_TP"] = before
     engine, live, next_index = llm.llm_engine, {}, 0
     external_to_record, outputs_by_group = {}, {}
@@ -131,10 +141,13 @@ def run_service(
                 if next_index < len(rows):
                     time.sleep(max(0, min(arrivals[next_index] - (time.perf_counter() - start), 0.05)))
                 continue
+            # A blocking step must not outlive either the next external arrival
+            # or the service deadline, including after the final arrival.
+            delay = max(0, timeout_s - (time.perf_counter() - start))
             if arrivals is not None and next_index < len(rows):
-                delay = max(0, min(arrivals[next_index] - (time.perf_counter() - start), 0.05))
-                if not wait_for_output(engine, delay):
-                    continue
+                delay = min(delay, max(0, arrivals[next_index] - (time.perf_counter() - start)))
+            if not wait_for_output(engine, delay):
+                continue
             for output in engine.step():
                 rid = output.request_id
                 common.require(rid in live, "Unknown or repeated output ownership")
@@ -152,7 +165,7 @@ def run_service(
                     outputs_by_group[live[rid]] = record["output"]
                     del live[rid]
         service["client_all_delivered_s"] = time.perf_counter() - start
-        service["retirement"] = common.retire(llm)
+        service["retirement"] = common.retire(llm, rpc=status_rpc)
         service["counter_deltas_by_TP"] = common.counter_delta(before, service["retirement"]["both_TP_drain"])
         common.require(len(outputs_by_group) == len(rows), "The complete request set must finish")
         service["completed"] = True
@@ -214,10 +227,36 @@ def summarize(service):
     }
 
 
+def decoding_options(args, config):
+    """Keep the auxiliary AR reference genuinely free of drafter/tree state."""
+    if args.target_only:
+        common.require(
+            args.amtb == "OFF"
+            and args.fixed_budget is None
+            and not args.calibration_profile
+            and args.hard_budget_cap is None,
+            "Target-only decoding cannot enable tree controls",
+        )
+        return {"speculative_config": None, "additional_config": {}}
+    return {
+        "per_request_spec_decode_metrics": "detailed",
+        "speculative_config": {
+            "method": "dflash",
+            "model": args.draft,
+            "num_speculative_tokens": 15,
+            "enforce_eager": True,
+        },
+        "additional_config": {"tree_spec_config": config},
+    }
+
+
 def execute(args):
     from vllm import LLM, SamplingParams
 
-    common.require(args.model and args.draft and args.output, "Explicit model, draft, data, output required")
+    common.require(
+        args.model and (args.draft or args.target_only) and args.output, "Explicit model, data, output required"
+    )
+    common.require(0 < args.timeout < float("inf"), "Finite positive service timeout required")
     plans = load_plan(args)
     warm_rows = load_requests(args.warmup_file) if args.warmup_file else plans[0]["rows"]
     common.require(1 <= args.warmup_requests <= len(warm_rows), "Nonempty warmup required")
@@ -232,7 +271,10 @@ def execute(args):
         "services": [],
         "warmup_services": [],
     }
+    raw["execution_mode"] = "target-only" if args.target_only else "tree"
+    status_rpc = "target_only_status" if args.target_only else common.RPC
     # OFF uses the requested native default; it is not silently changed to48.
+    preparation = time.perf_counter()
     config = {"budget": args.native_budget, "candidate_size": 64, "amtb": args.amtb, "amtb_profile": args.amtb_profile}
     if args.fixed_budget is not None:
         config["amtb_fixed_budget"] = args.fixed_budget
@@ -240,6 +282,8 @@ def execute(args):
         config["amtb_calibration_profile"] = common.read(args.calibration_profile)
     if args.hard_budget_cap is not None:
         config["amtb_max_budget"] = args.hard_budget_cap
+    decoding = decoding_options(args, config)
+    raw["deployment_configuration_prepare_s"] = time.perf_counter() - preparation
     cold = time.perf_counter()
     llm = LLM(
         model=args.model,
@@ -255,20 +299,18 @@ def execute(args):
         enable_prefix_caching=False,
         async_scheduling=False,
         enforce_eager=True,
-        per_request_spec_decode_metrics="detailed",
-        speculative_config={
-            "method": "dflash",
-            "model": args.draft,
-            "num_speculative_tokens": 15,
-            "enforce_eager": True,
-        },
-        additional_config={"tree_spec_config": config},
+        **decoding,
     )
     raw["cold_load_and_ready_s"] = time.perf_counter() - cold
     try:
-        loaded = llm.collective_rpc(common.RPC, timeout=30, kwargs={"synchronize": False})
+        loaded = llm.collective_rpc(status_rpc, timeout=30, kwargs={"synchronize": False})
         raw["loaded_worker_identity"] = loaded
-        raw["loaded_source_identity"] = common.source_identity(loaded)
+        source_keys = (
+            ("loaded_runner_source", "loaded_sampler_source", "loaded_handler_source")
+            if args.target_only
+            else ("loaded_speculator_source", "loaded_builder_source", "loaded_handler_source")
+        )
+        raw["loaded_source_identity"] = common.source_identity(loaded, source_keys=source_keys)
         tokenizer = llm.get_tokenizer()
         eos_identity = {
             "renderer": llm.renderer.get_eos_token_id(),
@@ -289,6 +331,7 @@ def execute(args):
             label="warm",
             concurrency=min(args.concurrency, args.max_num_seqs),
             service_sink=raw["warmup_services"],
+            status_rpc=status_rpc,
         )
         raw["warmup"] = warm
         qualify_service(warm, warm_rows[: args.warmup_requests], eos_ids, reference)
@@ -305,6 +348,7 @@ def execute(args):
                     arrivals=plan["arrivals"],
                     timeout_s=args.timeout,
                     service_sink=raw["services"],
+                    status_rpc=status_rpc,
                 )
                 service.update(band=plan["label"], repeat=repeat, request_file_sha256=plan["request_file_sha256"])
                 # Offline correctness is not part of per-request production execution.
@@ -328,17 +372,16 @@ def main(argv=None):
     parser.add_argument("--load-plan", help="Calibration list of {label, requests, concurrency, arrivals?}")
     parser.add_argument("--output")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
-    parser.add_argument(
-        "--amtb-profile", default="continuous_v2", help="Must match an actually implemented controller"
-    )
+    parser.add_argument("--target-only", action="store_true", help="Auxiliary AR reference; no drafter or tree")
+    parser.add_argument("--amtb-profile", default="continuous_v2", help="Must match an actually implemented controller")
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
     parser.add_argument(
-        "--fixed-budget", type=int, choices=(15, 32, 48), help="Internal continuous-controller ablation"
+        "--fixed-budget", type=int, choices=(15, 24, 32, 48), help="Internal continuous-controller ablation"
     )
     parser.add_argument(
         "--calibration-profile", help="Generated profile JSON, checked against the actual worker identity"
     )
-    parser.add_argument("--hard-budget-cap", type=int, choices=(15, 32, 48), help="Explicit customer upper limit")
+    parser.add_argument("--hard-budget-cap", type=int, choices=(15, 24, 32, 48), help="Explicit customer upper limit")
     parser.add_argument("--max-num-seqs", type=int, default=8)
     parser.add_argument("--context", type=int, default=2048)
     parser.add_argument("--concurrency", type=int, default=8)
