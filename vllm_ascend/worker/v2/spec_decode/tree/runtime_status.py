@@ -108,6 +108,10 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
                 capacity_fallbacks=controller.capacity_fallbacks,
                 target_budget_histogram=dict(controller.target_budget_histogram),
                 last_consumed=controller.last_consumed,
+                proposal_transition_count=controller.proposal_transition_count,
+                proposal_transition_tail=list(controller.proposal_transitions),
+                consumption_transition_count=controller.consumption_transition_count,
+                consumption_transition_tail=list(controller.consumption_transitions),
             )
         ),
         loaded_speculator_source=spec.propose.__func__.__code__.co_filename,

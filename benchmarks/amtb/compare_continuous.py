@@ -130,6 +130,10 @@ def load_arm(path, mode, input_root, reference):
     identity, args = calibration.actual_identity(raw), raw["args"]
     limits = identity["resource_limits"]
     require(
+        args.get("num_gpu_blocks") is None or limits.get("num_blocks") == args["num_gpu_blocks"],
+        "Actual state pool differs from the explicit resource limit",
+    )
+    require(
         all(limits[key] == args[arg] for key, arg in (("max_model_len", "context"), ("max_num_seqs", "max_num_seqs"))),
         "Actual context/maxseq differs from requested controls",
     )
@@ -201,7 +205,8 @@ def load_arm(path, mode, input_root, reference):
         "Incomplete measured service matrix",
     )
     controls = {
-        key: args.get(key) for key in ("max_num_seqs", "context", "amtb_profile", "warmup_requests", "injection_window")
+        key: args.get(key)
+        for key in ("max_num_seqs", "context", "num_gpu_blocks", "amtb_profile", "warmup_requests", "injection_window")
     }
     controls["gpu_memory_utilization"] = args.get("gpu_memory_utilization", 0.85)
     return dict(

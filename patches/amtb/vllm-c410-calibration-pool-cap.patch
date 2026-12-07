@@ -1,0 +1,85 @@
+From 2e67df6d9b83a28f98fff73b50498085f38195b8 Mon Sep 17 00:00:00 2001
+From: WenqingZhang <74153505+LucianWQZ@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:29:41 +0800
+Subject: [PATCH] fix: bound KV cache overrides by profiled memory
+
+Reject a requested KV pool that exceeds any worker's actual profiled
+available memory before replacing the planner budget. Keep smaller caps,
+max-model-length admission and auto-fit behavior unchanged.
+
+Add planner regression cases for smaller, equal and over-capacity pools.
+
+Co-authored-by: Codex
+Signed-off-by: WenqingZhang <74153505+LucianWQZ@users.noreply.github.com>
+---
+ tests/v1/core/test_kv_cache_planning.py | 27 +++++++++++++++++++++++++
+ vllm/v1/core/kv_cache_planning.py       | 10 ++++++++-
+ 2 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/tests/v1/core/test_kv_cache_planning.py b/tests/v1/core/test_kv_cache_planning.py
+index 726a27fc04..3481c3a14e 100644
+--- a/tests/v1/core/test_kv_cache_planning.py
++++ b/tests/v1/core/test_kv_cache_planning.py
+@@ -1736,6 +1736,33 @@ def test_auto_fit_max_model_len_respects_num_gpu_blocks_override():
+     assert 0 < vllm_config.model_config.max_model_len <= 32 * 16
+ 
+ 
++@pytest.mark.parametrize(
++    "available_blocks,expected_blocks",
++    [([64, 64], 32), ([32, 32], 32), ([64, 31], None)],
++)
++def test_num_gpu_blocks_override_cannot_exceed_any_workers_profiled_capacity(
++    available_blocks, expected_blocks
++):
++    """An override can shrink a pool but must fit every worker's memory budget."""
++    vllm_config = VllmConfig(model_config=ModelConfig(max_model_len=16))
++    vllm_config.cache_config.kv_cache_layout = "LBNHC"
++    vllm_config.cache_config.num_gpu_blocks_override = 32
++    specs = [{"layer_1": new_kv_cache_spec()} for _ in available_blocks]
++    available_memory = [
++        worker_spec["layer_1"].page_size_bytes * blocks
++        for worker_spec, blocks in zip(specs, available_blocks)
++    ]
++
++    if expected_blocks is None:
++        with pytest.raises(ValueError, match="num_gpu_blocks_override=32.*profiling"):
++            get_kv_cache_configs(vllm_config, specs, available_memory)
++    else:
++        configs = get_kv_cache_configs(vllm_config, specs, available_memory)
++        assert [config.num_blocks for config in configs] == [expected_blocks] * len(
++            available_blocks
++        )
++
++
+ def test_check_enough_kv_cache_memory_respects_num_gpu_blocks_override():
+     """Admission check must use the override-clamped pool size, not raw
+     `available_memory`. Without this, startup could accept a max_model_len
+diff --git a/vllm/v1/core/kv_cache_planning.py b/vllm/v1/core/kv_cache_planning.py
+index 93de5b9672..41f9f8856d 100644
+--- a/vllm/v1/core/kv_cache_planning.py
++++ b/vllm/v1/core/kv_cache_planning.py
+@@ -1624,12 +1624,20 @@ def get_kv_cache_configs(
+             bytes_per_block = _pool_bytes_per_block_from_builder(
+                 builder, vllm_config, groups
+             )
++            override_memory = override * bytes_per_block
++            if override_memory > avail_mem:
++                raise ValueError(
++                    f"num_gpu_blocks_override={override} requires "
++                    f"{override_memory} bytes of KV cache memory, but only "
++                    f"{avail_mem} bytes are available after memory profiling "
++                    "on a worker."
++                )
+             logger.info(
+                 "Overriding num_gpu_blocks=%d with num_gpu_blocks_override=%d",
+                 avail_mem // bytes_per_block,
+                 override,
+             )
+-            adjusted_memory.append(override * bytes_per_block)
++            adjusted_memory.append(override_memory)
+         available_memory = adjusted_memory
+ 
+     # Reserve the null block BlockPool permanently holds back, so auto-fit and
+-- 
+2.54.0
+

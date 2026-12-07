@@ -168,12 +168,18 @@ class TestCompareContinuous(unittest.TestCase):
             root = Path(directory)
             reference, _ = fixture(root, False)
             candidate, original = fixture(root, True)
-            for mutation in ("ids", "memory", "clock", "tp", "hash", "context"):
+            for mutation in ("ids", "memory", "pool", "pool_controls", "clock", "tp", "hash", "context"):
                 raw = copy.deepcopy(original)
                 if mutation == "ids":
                     raw["services"][0]["requests"][0]["output"]["outputs"][0]["output_token_ids"][0] = 43
                 elif mutation == "memory":
                     raw["args"]["gpu_memory_utilization"] = 0.9
+                elif mutation in ("pool", "pool_controls"):
+                    raw["args"]["num_gpu_blocks"] = (
+                        1
+                        if mutation == "pool"
+                        else raw["loaded_worker_identity"][0]["calibration_identity"]["resource_limits"]["num_blocks"]
+                    )
                 elif mutation == "clock":
                     raw["services"][0]["client_all_delivered_s"] = 99
                 elif mutation == "tp":

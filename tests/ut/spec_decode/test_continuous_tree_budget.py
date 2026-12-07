@@ -185,6 +185,18 @@ class TestContinuousTreeBudget(unittest.TestCase):
         self.assertEqual(current.num_reqs, 2)
         self.assertEqual(chain.kernel.calls[-1][1][10], 15)
         self.assertEqual(controller._live_peaks["long"], 24)
+        self.assertEqual(
+            [row[2:] for row in controller.proposal_transitions],
+            [(15, True), (24, False), (15, True), (15, False)],
+        )
+        current.num_draft_tokens_per_req = [15, 15]
+        controller.observe_consumed(current)
+        self.assertEqual(
+            [[row[-1] for row in event[2]] for event in controller.consumption_transitions], [[24, 15], [15, 15]]
+        )
+        self.assertEqual(controller.consumption_transitions[0][2][0][3], old_publication[2])
+        self.assertEqual(controller.proposal_transitions.maxlen, 64)
+        self.assertEqual(controller.consumption_transitions.maxlen, 64)
         # The new mechanical action does not advertise C32/N24 support.
         controller.active = budget.BudgetDecision(100, 100, ("long",), (0,), 24)
         calls = len(chain.kernel.calls)

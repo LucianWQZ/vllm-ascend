@@ -7,6 +7,7 @@ The signal describes this proposal, after the current Target forward. It does
 not predict how many requests the scheduler will execute on the next forward.
 """
 
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -210,6 +211,12 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self.last_consumed: tuple[tuple[str, int, int, int, int], ...] = ()
         self.joined_prefills = 0
         self.slot_reuses = 0
+        # Bounded host evidence, using already available proposal/consumer data.
+        # This is a tail of changes, not a full per-token production trace.
+        self.proposal_transitions = deque(maxlen=64)
+        self.consumption_transitions = deque(maxlen=64)
+        self.proposal_transition_count = self.consumption_transition_count = self.target_steps = 0
+        self._last_proposal_shape = self._last_consumption_shape = None
 
     def begin(self, batch, residents: Mapping[str, int], pending_ids: set[str], cached_ids: set[str]) -> BudgetDecision:
         self._require(not self.failed, "AMTB failed; restart the worker before reuse")
@@ -291,6 +298,11 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             self._require(self._request_generations.get(req, (None,))[0] == slot, "Stale request generation")
             self._publications[req] = (decision.budget, slot, decision.generation)
             self._live_peaks[req] = max(self._live_peaks[req], decision.budget)
+        shape = decision.budget, bool(batch.has_prefill)
+        if shape != self._last_proposal_shape:
+            self._last_proposal_shape = shape
+            self.proposal_transition_count += 1
+            self.proposal_transitions.append((decision.generation, len(decision.request_ids), *shape))
         return decision
 
     def publication_matches(self, req: str, budget: int, slot: int, generation: int) -> bool:
@@ -339,3 +351,9 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             key = f"{rows}/{count}"
             self.target_budget_histogram[key] = self.target_budget_histogram.get(key, 0) + 1
         self.last_consumed = tuple(consumed)
+        self.target_steps += 1
+        shape = tuple(row[-1] for row in consumed)
+        if shape != self._last_consumption_shape:
+            self._last_consumption_shape = shape
+            self.consumption_transition_count += 1
+            self.consumption_transitions.append((self.target_steps, rows, self.last_consumed))
