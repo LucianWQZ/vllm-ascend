@@ -335,6 +335,9 @@ def install_same_budget_audit(worker, *, mode, output_dir):
         "Frozen cache/prefill mode differs",
     )
     require(runner.kv_cache_config.num_blocks == 2176, "Frozen shared pool must be2176")
+    require(runner.speculator.tree_config.amtb_profile == "continuous_v2", "Both arms require the same continuous base")
+    require(runner.speculator.tree_builder.common_top64, "Both arms require the same existing common Top64")
+    require(runner.tree_runtime_counters is not None, "Both arms require the same public runtime counters")
     require(not hasattr(runner, "_same_budget_audit"), "Install this diagnostic only once")
     audit = SameBudgetAudit(
         runner,

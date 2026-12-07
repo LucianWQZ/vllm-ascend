@@ -16,9 +16,9 @@ from pathlib import Path
 
 
 def configuration(mode, model, draft):
-    tree = {"budget": 48, "candidate_size": 64, "amtb": "OFF"}
+    tree = {"budget": 48, "candidate_size": 64, "amtb_profile": "continuous_v2", "amtb": "OFF"}
     if mode == "on":
-        tree.update(amtb="ON", amtb_profile="continuous_v2", amtb_fixed_budget=15)
+        tree.update(amtb="ON", amtb_fixed_budget=15)
     elif mode != "native":
         raise ValueError("Unknown fixed-action diagnostic arm")
     return dict(

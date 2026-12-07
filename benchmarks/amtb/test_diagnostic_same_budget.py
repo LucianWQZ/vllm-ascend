@@ -243,7 +243,13 @@ class TestSameBudgetAudit(unittest.TestCase):
         self.assertEqual(native, on)
         self.assertEqual(native["max_num_seqs"], 8)
         self.assertEqual(native["num_gpu_blocks_override"], 2176)
-        self.assertEqual(nt["tree_spec_config"]["budget"], ot["tree_spec_config"]["budget"])
+        native_tree, on_tree = nt["tree_spec_config"], ot["tree_spec_config"]
+        self.assertEqual(native_tree.pop("amtb"), "OFF")
+        self.assertEqual(on_tree.pop("amtb"), "ON")
+        self.assertNotIn("amtb_fixed_budget", native_tree)
+        self.assertEqual(on_tree.pop("amtb_fixed_budget"), 15)
+        self.assertEqual(native_tree, on_tree)
+        self.assertEqual(native_tree["amtb_profile"], "continuous_v2")
 
     def test_default_is_no_model_and_no_input_io(self):
         self.assertEqual(main([]), 0)
