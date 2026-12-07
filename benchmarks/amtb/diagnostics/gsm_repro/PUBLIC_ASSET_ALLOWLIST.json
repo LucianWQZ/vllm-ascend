@@ -1,0 +1,70 @@
+{
+  "schema": "gsm_public_delivery_asset_allowlist_v2",
+  "published_code_refs_verified_by_root": true,
+  "entry_pack_documentation_publication_pending": true,
+  "public_asset_paths": [
+    "README.md",
+    "SOURCE_SCOPES.json",
+    "COMMAND_INDEX.json",
+    "same_budget_manifest.json",
+    "VERIFIED_FINDINGS.json",
+    "readers/read_same_n15.py",
+    "readers/read_projection_replay.py",
+    "LICENSE",
+    "PUBLICATION_RECEIPT.json"
+  ],
+  "copy_paths": [
+    "README.md",
+    "SOURCE_SCOPES.json",
+    "COMMAND_INDEX.json",
+    "same_budget_manifest.json",
+    "VERIFIED_FINDINGS.json",
+    "readers/read_same_n15.py",
+    "readers/read_projection_replay.py",
+    "LICENSE",
+    "PUBLICATION_RECEIPT.json",
+    "PUBLIC_ASSET_ALLOWLIST.json"
+  ],
+  "artifacts": {
+    "README.md": {
+      "bytes": 9076,
+      "sha256": "3f63b2bbf03b34e3c9ce4a31ad744e8dd8156a826aa0cad113012b5dcb5d0fd0"
+    },
+    "SOURCE_SCOPES.json": {
+      "bytes": 14557,
+      "sha256": "4ffb236349204d7954aefc47afb4e10786286a0293b4ff4e0984ad5ac63ba2db"
+    },
+    "COMMAND_INDEX.json": {
+      "bytes": 13027,
+      "sha256": "eaf17f02ea2ac5f317ad2c711a983ceb26ca0298bfa98aa57adeb7032d8ea439"
+    },
+    "same_budget_manifest.json": {
+      "bytes": 724,
+      "sha256": "65a272b01bb88f3b95e6cdf1f49d67858389f2a4f8ff48151ed86f1471298ce5"
+    },
+    "VERIFIED_FINDINGS.json": {
+      "bytes": 3285,
+      "sha256": "ff26ae864dc066eaef87d8ce74d92f6ac73527b7a2cb17015be4690859aeb883"
+    },
+    "readers/read_same_n15.py": {
+      "bytes": 34438,
+      "sha256": "f53939b50d3f6e0fe7e96995f463e2e7bea256d23eb513f8c8b8bdbdcd49a25e"
+    },
+    "readers/read_projection_replay.py": {
+      "bytes": 9722,
+      "sha256": "34a2be58ad36b9d3e5c1e6aa932e4f3d656ca3cdf9241ef727ed708690def574"
+    },
+    "LICENSE": {
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "PUBLICATION_RECEIPT.json": {
+      "bytes": 3730,
+      "sha256": "fea04a0eb584cc9ff87314f661f56b2c301acacdb311405de010cfc46660daca"
+    }
+  },
+  "hashed_asset_count": 9,
+  "hashed_asset_bytes": 99916,
+  "self_note": "Copy exactly copy_paths. This allowlist is included but cannot hash itself. Code-source commits are already public; the next documentation commit is distinct from device-measured commits.",
+  "payload_policy": "No raw logs, tensors, weights, credentials, private absolute paths, internal audit files, or complete history."
+}

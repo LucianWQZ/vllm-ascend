@@ -1,0 +1,92 @@
+{
+  "schema": "gsm_verified_diagnostic_findings_excerpt_v1",
+  "independently_reread_during_packaging": false,
+  "same_N15_C48": {
+    "source_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+    "base_commit": "6d7396b21bc5599fbd28d9d8e518e63e8cc65e4e",
+    "full_cross_arm_fields_equal": true,
+    "all_four_EOS_finishes_valid": true,
+    "tokens_per_phase": 361,
+    "rank_read_state": [
+      {
+        "rank": 0,
+        "component_count": 128,
+        "compared_bytes_per_arm": 79626240,
+        "bytes_equal": true
+      },
+      {
+        "rank": 1,
+        "component_count": 128,
+        "compared_bytes_per_arm": 79626240,
+        "bytes_equal": true
+      }
+    ],
+    "audit_present_in_both_phases": true,
+    "independent_full_state_replay": false,
+    "public_source_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+    "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb"
+  },
+  "local_projection_M_only": {
+    "source_commit": "0652c03d24f79eeb201fc17da1e6f8590e9fc7fc",
+    "base_commit": "9e017bb8daaf9f93385290f653e07920805fff7c",
+    "actual_call": "Ascend RowParallelLinear -> original AscendUnquantizedLinearMethod.apply -> registered PrivateUse1 vllm.unquantized_gemm -> torch.nn.functional.linear; before native TP allreduce",
+    "trial_order": [
+      "A49",
+      "A49",
+      "B33",
+      "B33",
+      "A49"
+    ],
+    "ranks": [
+      {
+        "rank": 0,
+        "full_weight_equal": true,
+        "common_input_equal": true,
+        "same_registered_apply": true,
+        "native_M_replay_exact": [
+          true,
+          true
+        ],
+        "M33_repeat_exact": true,
+        "different_values": 34,
+        "max_absolute_difference": 6.103515625e-05,
+        "capture_payload_bytes": [
+          32260096,
+          31997952
+        ]
+      },
+      {
+        "rank": 1,
+        "full_weight_equal": true,
+        "common_input_equal": true,
+        "same_registered_apply": true,
+        "native_M_replay_exact": [
+          true,
+          true
+        ],
+        "M33_repeat_exact": true,
+        "different_values": 49,
+        "max_absolute_difference": 0.000244140625,
+        "capture_payload_bytes": [
+          32260096,
+          31997952
+        ]
+      }
+    ],
+    "full_Target_cross_shape_restore": false,
+    "unique_low_level_kernel_identified": false,
+    "Target9_final_committed_difference_causally_closed": false,
+    "public_code_export_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+    "public_code_export_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+    "public_11_Python_files_byte_identical_to_measured_source": true,
+    "device_rerun_on_public_code_export": false
+  },
+  "GSM_qualified_speed_gain": null,
+  "performance_run": false,
+  "supported_scope": "A3, Qwen3.8-27B/Qwen3.8-27B-DFlash2, BF16, TP2, greedy/eager, one official train index6145; the two source/resource scopes remain separate",
+  "evidence_report_sha256": {
+    "SAME_N15_PAIR_A1.json": "27acd4ac1e001be847dd5b535f90a7fe560e184bebf8b04969664167ea9a3a96",
+    "EXACT_PAIR_READER_A1.json": "7aeda7178b5a018f4f3b528d83eb470902fde46e4ab69ca14f790db579f01c6e"
+  },
+  "new_device_measurements_during_publication_packaging": false
+}

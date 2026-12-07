@@ -1,0 +1,104 @@
+{
+  "schema": "gsm_diagnostic_publication_receipt_v1",
+  "prepared_utc": "2026-12-07T23:14:39.477053+00:00",
+  "repository_url": "https://github.com/LucianWQZ/vllm-ascend",
+  "verification_authority": "Root reported successful normal push and remote reference verification; no network calls were repeated by entry-pack preparation",
+  "public_source_refs": [
+    {
+      "scope": "local_projection_M_only",
+      "branch": "diagnostics/gsm-projection-repro-20261207",
+      "commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "code_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "base_commit": "9e017bb8daaf9f93385290f653e07920805fff7c",
+      "measured_commit": "0652c03d24f79eeb201fc17da1e6f8590e9fc7fc",
+      "Python_files": 11,
+      "all_Python_bytes_identical_to_measured": true,
+      "existing_production_files_changed": false,
+      "device_rerun_on_export": false
+    },
+    {
+      "scope": "same_N15_C48",
+      "branch": "diagnostics/gsm-same-budget-20261207",
+      "commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "code_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "base_commit": "6d7396b21bc5599fbd28d9d8e518e63e8cc65e4e",
+      "exact_measured_tip": true
+    }
+  ],
+  "projection_export_CPU_checks": {
+    "source_content_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+    "suites": [
+      {
+        "test": "test_diagnostic_layer0.py",
+        "tests": 13,
+        "passed": 12,
+        "skipped": 1,
+        "exit_code": 0
+      },
+      {
+        "test": "test_diagnostic_projection.py",
+        "tests": 6,
+        "passed": 6,
+        "skipped": 0,
+        "exit_code": 0
+      },
+      {
+        "test": "test_diagnostic_trace.py",
+        "tests": 12,
+        "passed": 12,
+        "skipped": 0,
+        "exit_code": 0
+      }
+    ],
+    "total_tests": 31,
+    "passed": 30,
+    "skipped": 1,
+    "skip_reason": "Not recorded by the original nonverbose unittest summary; skipped is not passed",
+    "Ruff_check_files": 11,
+    "Ruff_check_exit_code": 0,
+    "Ruff_format_check_files": 11,
+    "Ruff_format_check_exit_code": 0,
+    "NPU_used": false
+  },
+  "entry_pack_checks": {
+    "unchanged_readers": 2,
+    "unchanged_same_budget_manifest": true,
+    "unchanged_LICENSE": true,
+    "model_calls": 0,
+    "PT_reads": 0,
+    "default_dry_readers_required": true,
+    "asset_hash_allowlist": "PUBLIC_ASSET_ALLOWLIST.json",
+    "default_dry_readers": [
+      {
+        "path": "readers/read_same_n15.py",
+        "exit_code": 0,
+        "status": "DRY_RUN_NOT_READ",
+        "input_reads": 0,
+        "tensor_reads": 0,
+        "model_calls": 0
+      },
+      {
+        "path": "readers/read_projection_replay.py",
+        "exit_code": 0,
+        "status": "DRY_RUN_NOT_READ",
+        "input_reads": 0,
+        "model_calls": 0
+      }
+    ],
+    "reader_AST_parse_passed": 2,
+    "JSON_parse_passed_before_allowlist": 5,
+    "private_absolute_path_matches": 0,
+    "local_source_payload_hashes_verified": {
+      "same_N15_C48": 5,
+      "local_projection_M_only": 11
+    }
+  },
+  "entry_pack_publication": "Prepared for a subsequent documentation commit; this receipt does not claim that entry-pack commit has already been pushed",
+  "source_branch_successor_rule": "Projection branch may advance with documentation; code remains pinned to 3e. Same-budget reader uses exact aa5c HEAD.",
+  "product_PR_unchanged_by_this_pack": {
+    "url": "https://github.com/LucianWQZ/vllm-ascend/pull/3",
+    "source_commit_at_root_report": "2ce50fac44cbf0eb1fc4c38a77ade77e5328cddd"
+  },
+  "GSM_qualified_speed_gain": null,
+  "full_Target_cross_shape_restore_qualified": false
+}

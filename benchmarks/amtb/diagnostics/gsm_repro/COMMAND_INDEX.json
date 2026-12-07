@@ -1,0 +1,323 @@
+{
+  "schema": "gsm_portable_diagnostic_command_index_v2",
+  "placeholder_expansion": "Caller supplies these paths; this JSON does not execute commands",
+  "variables": [
+    "PYTHON",
+    "DIAGNOSTIC_PACK",
+    "PROJECTION_SOURCE",
+    "SAME_BUDGET_SOURCE",
+    "GSM8K_TRAIN_JSONL",
+    "TARGET_MODEL",
+    "DRAFT_MODEL",
+    "OUTPUT_ROOT",
+    "TP2_PHYSICAL_PAIR"
+  ],
+  "dataset_train_sha256": "17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465",
+  "commands": [
+    {
+      "name": "read_completed_same_N15_pair",
+      "argv": [
+        "${PYTHON}",
+        "${DIAGNOSTIC_PACK}/readers/read_same_n15.py",
+        "--read",
+        "--source",
+        "${SAME_BUDGET_SOURCE}",
+        "--manifest",
+        "${DIAGNOSTIC_PACK}/same_budget_manifest.json",
+        "--native",
+        "${OUTPUT_ROOT}/same-n15/native",
+        "--on",
+        "${OUTPUT_ROOT}/same-n15/on",
+        "--native-exit",
+        "${OUTPUT_ROOT}/same-n15/native.EXIT.json",
+        "--on-exit",
+        "${OUTPUT_ROOT}/same-n15/on.EXIT.json",
+        "--output",
+        "${OUTPUT_ROOT}/same-n15/pair.json"
+      ],
+      "executed_during_preparation": false,
+      "scope": "same_N15_C48",
+      "operating_rule": "Run only after actual exit_code0, complete native retirement, and no formal timing; reads freshly generated local PT files",
+      "pinned_code_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb"
+    },
+    {
+      "name": "read_completed_actual_projection_pair",
+      "argv": [
+        "${PYTHON}",
+        "${DIAGNOSTIC_PACK}/readers/read_projection_replay.py",
+        "--read",
+        "--source",
+        "${PROJECTION_SOURCE}",
+        "--left",
+        "${OUTPUT_ROOT}/projection/native48",
+        "--right",
+        "${OUTPUT_ROOT}/projection/native32",
+        "--output",
+        "${OUTPUT_ROOT}/projection/pair.json"
+      ],
+      "executed_during_preparation": false,
+      "scope": "local_projection_M_only",
+      "operating_rule": "Run only after actual exit_code0, complete native retirement, and no formal timing; reads freshly generated local PT files",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4"
+    },
+    {
+      "name": "fresh_same_N15_native",
+      "argv": [
+        "${PYTHON}",
+        "${SAME_BUDGET_SOURCE}/benchmarks/amtb/diagnose_gsm_same_budget.py",
+        "--run",
+        "--mode",
+        "native",
+        "--index",
+        "6145",
+        "--train-jsonl",
+        "${GSM8K_TRAIN_JSONL}",
+        "--model",
+        "${TARGET_MODEL}",
+        "--draft",
+        "${DRAFT_MODEL}",
+        "--output",
+        "${OUTPUT_ROOT}/same-n15/native"
+      ],
+      "executed_during_preparation": false,
+      "scope": "same_N15_C48",
+      "child_environment": {
+        "ASCEND_RT_VISIBLE_DEVICES": "${TP2_PHYSICAL_PAIR}",
+        "PYTHONPATH_prepend": [
+          "${SAME_BUDGET_SOURCE}",
+          "${SAME_BUDGET_SOURCE}/benchmarks/amtb"
+        ],
+        "VLLM_ALLOW_INSECURE_SERIALIZATION": "1"
+      },
+      "operating_rule": "Fresh arm engine; same legal free TP2/SIO group, sequential arms; compatible installed core/native binaries, diagnostic only",
+      "actual_exit_receipt": "${OUTPUT_ROOT}/same-n15/native.EXIT.json",
+      "exit_receipt_rule": "Save actual subprocess returncode, including failures; never synthesize exit_code0",
+      "recipe_status": "Flags statically checked against measured source; recipe not model-executed during packaging",
+      "pinned_code_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb"
+    },
+    {
+      "name": "fresh_same_N15_on",
+      "argv": [
+        "${PYTHON}",
+        "${SAME_BUDGET_SOURCE}/benchmarks/amtb/diagnose_gsm_same_budget.py",
+        "--run",
+        "--mode",
+        "on",
+        "--index",
+        "6145",
+        "--train-jsonl",
+        "${GSM8K_TRAIN_JSONL}",
+        "--model",
+        "${TARGET_MODEL}",
+        "--draft",
+        "${DRAFT_MODEL}",
+        "--output",
+        "${OUTPUT_ROOT}/same-n15/on"
+      ],
+      "executed_during_preparation": false,
+      "scope": "same_N15_C48",
+      "child_environment": {
+        "ASCEND_RT_VISIBLE_DEVICES": "${TP2_PHYSICAL_PAIR}",
+        "PYTHONPATH_prepend": [
+          "${SAME_BUDGET_SOURCE}",
+          "${SAME_BUDGET_SOURCE}/benchmarks/amtb"
+        ],
+        "VLLM_ALLOW_INSECURE_SERIALIZATION": "1"
+      },
+      "operating_rule": "Fresh arm engine; same legal free TP2/SIO group, sequential arms; compatible installed core/native binaries, diagnostic only",
+      "actual_exit_receipt": "${OUTPUT_ROOT}/same-n15/on.EXIT.json",
+      "exit_receipt_rule": "Save actual subprocess returncode, including failures; never synthesize exit_code0",
+      "recipe_status": "Flags statically checked against measured source; recipe not model-executed during packaging",
+      "pinned_code_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb"
+    },
+    {
+      "name": "fresh_local_projection_native48",
+      "argv": [
+        "${PYTHON}",
+        "${PROJECTION_SOURCE}/benchmarks/amtb/diagnose_gsm_target_commit.py",
+        "--run",
+        "--budget",
+        "48",
+        "--indices",
+        "6145",
+        "--max-tokens",
+        "1536",
+        "--trace-through",
+        "96",
+        "--snapshot-target-ids",
+        "2",
+        "--snapshot-byte-limit-mib",
+        "128",
+        "--trace-layer0-target2",
+        "--layer0-byte-limit-mib",
+        "32",
+        "--capture-out-proj-operands",
+        "--replay-out-proj-operands",
+        "--train-jsonl",
+        "${GSM8K_TRAIN_JSONL}",
+        "--model",
+        "${TARGET_MODEL}",
+        "--draft",
+        "${DRAFT_MODEL}",
+        "--output",
+        "${OUTPUT_ROOT}/projection/native48"
+      ],
+      "executed_during_preparation": false,
+      "scope": "local_projection_M_only",
+      "child_environment": {
+        "ASCEND_RT_VISIBLE_DEVICES": "${TP2_PHYSICAL_PAIR}",
+        "PYTHONPATH_prepend": [
+          "${PROJECTION_SOURCE}",
+          "${PROJECTION_SOURCE}/benchmarks/amtb"
+        ],
+        "VLLM_ALLOW_INSECURE_SERIALIZATION": "1"
+      },
+      "operating_rule": "Fresh arm engine; same legal free TP2/SIO group, sequential arms; compatible installed core/native binaries, diagnostic only",
+      "actual_exit_receipt": "${OUTPUT_ROOT}/projection/native48.EXIT.json",
+      "exit_receipt_rule": "Save actual subprocess returncode, including failures; never synthesize exit_code0",
+      "recipe_status": "Flags statically checked against measured source; recipe not model-executed during packaging",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4"
+    },
+    {
+      "name": "fresh_local_projection_native32",
+      "argv": [
+        "${PYTHON}",
+        "${PROJECTION_SOURCE}/benchmarks/amtb/diagnose_gsm_target_commit.py",
+        "--run",
+        "--budget",
+        "32",
+        "--indices",
+        "6145",
+        "--max-tokens",
+        "1536",
+        "--trace-through",
+        "96",
+        "--snapshot-target-ids",
+        "2",
+        "--snapshot-byte-limit-mib",
+        "128",
+        "--trace-layer0-target2",
+        "--layer0-byte-limit-mib",
+        "32",
+        "--capture-out-proj-operands",
+        "--replay-out-proj-operands",
+        "--train-jsonl",
+        "${GSM8K_TRAIN_JSONL}",
+        "--model",
+        "${TARGET_MODEL}",
+        "--draft",
+        "${DRAFT_MODEL}",
+        "--output",
+        "${OUTPUT_ROOT}/projection/native32"
+      ],
+      "executed_during_preparation": false,
+      "scope": "local_projection_M_only",
+      "child_environment": {
+        "ASCEND_RT_VISIBLE_DEVICES": "${TP2_PHYSICAL_PAIR}",
+        "PYTHONPATH_prepend": [
+          "${PROJECTION_SOURCE}",
+          "${PROJECTION_SOURCE}/benchmarks/amtb"
+        ],
+        "VLLM_ALLOW_INSECURE_SERIALIZATION": "1"
+      },
+      "operating_rule": "Fresh arm engine; same legal free TP2/SIO group, sequential arms; compatible installed core/native binaries, diagnostic only",
+      "actual_exit_receipt": "${OUTPUT_ROOT}/projection/native32.EXIT.json",
+      "exit_receipt_rule": "Save actual subprocess returncode, including failures; never synthesize exit_code0",
+      "recipe_status": "Flags statically checked against measured source; recipe not model-executed during packaging",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4"
+    },
+    {
+      "name": "CPU_test_diagnostic_layer0.py",
+      "scope": "local_projection_M_only",
+      "argv": [
+        "${PYTHON}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "${PROJECTION_SOURCE}/tests/ut/worker/v2/spec_decode/tree",
+        "-p",
+        "test_diagnostic_layer0.py"
+      ],
+      "executed_during_preparation": false,
+      "operating_rule": "Host diagnostic fixtures only; no models or retained PT files required",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4"
+    },
+    {
+      "name": "CPU_test_diagnostic_projection.py",
+      "scope": "local_projection_M_only",
+      "argv": [
+        "${PYTHON}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "${PROJECTION_SOURCE}/tests/ut/worker/v2/spec_decode/tree",
+        "-p",
+        "test_diagnostic_projection.py"
+      ],
+      "executed_during_preparation": false,
+      "operating_rule": "Host diagnostic fixtures only; no models or retained PT files required",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4"
+    },
+    {
+      "name": "CPU_test_diagnostic_trace.py",
+      "scope": "local_projection_M_only",
+      "argv": [
+        "${PYTHON}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "${PROJECTION_SOURCE}/tests/ut/worker/v2/spec_decode/tree",
+        "-p",
+        "test_diagnostic_trace.py"
+      ],
+      "executed_during_preparation": false,
+      "operating_rule": "Host diagnostic fixtures only; no models or retained PT files required",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4"
+    },
+    {
+      "name": "CPU_same_budget_tests",
+      "scope": "same_N15_C48",
+      "argv": [
+        "${PYTHON}",
+        "${SAME_BUDGET_SOURCE}/benchmarks/amtb/test_diagnostic_same_budget.py"
+      ],
+      "executed_during_preparation": false,
+      "operating_rule": "Host diagnostic fixtures only; no models or retained PT files required",
+      "pinned_code_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb"
+    }
+  ],
+  "original_private_previous_run_not_required": true,
+  "relocation_rule": "Capture and CPU read in the same local source/output paths; existing readers check actual paths recorded during capture",
+  "published_source_scopes": {
+    "local_projection_M_only": {
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "pinned_code_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_branch": "diagnostics/gsm-projection-repro-20261207",
+      "public_branch_url": "https://github.com/LucianWQZ/vllm-ascend/tree/diagnostics/gsm-projection-repro-20261207",
+      "measured_commit": "0652c03d24f79eeb201fc17da1e6f8590e9fc7fc",
+      "device_rerun_during_packaging": false
+    },
+    "same_N15_C48": {
+      "pinned_code_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "pinned_code_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_branch": "diagnostics/gsm-same-budget-20261207",
+      "public_branch_url": "https://github.com/LucianWQZ/vllm-ascend/tree/diagnostics/gsm-same-budget-20261207",
+      "measured_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "device_rerun_during_packaging": false
+    }
+  },
+  "source_checkout_instructions": "Use two separate source checkouts pinned to the listed commits. The entry pack can live separately from both; documentation-only projection branch successors do not change the pinned code identity."
+}

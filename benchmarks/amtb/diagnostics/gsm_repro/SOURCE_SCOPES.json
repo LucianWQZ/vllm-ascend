@@ -1,0 +1,278 @@
+{
+  "schema": "amtb_gsm_diagnostic_source_scopes_v2",
+  "published_source_refs_verified": true,
+  "model_calls_during_preparation": 0,
+  "delivery_layout": "One separately linked documentation/readers archive with two isolated source scopes; never one merged engine checkout",
+  "scopes": [
+    {
+      "name": "same_N15_C48",
+      "base_commit": "6d7396b21bc5599fbd28d9d8e518e63e8cc65e4e",
+      "measured_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_export_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "required_files": [
+        {
+          "path": "benchmarks/amtb/diagnose_gsm_same_budget.py",
+          "bytes": 8210,
+          "sha256": "fb05d1336f9cf01f4e34ae1f87021a435dea420b27619ac5c8767db663098039",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/aa5c717cba182c90ec53e23f44b9be2dd19224cb/benchmarks/amtb/diagnose_gsm_same_budget.py"
+        },
+        {
+          "path": "benchmarks/amtb/diagnostic_same_budget.py",
+          "bytes": 19153,
+          "sha256": "feec611247bacbecdf4827b958995c1469fc16565f9521971376913d8d80cc31",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/aa5c717cba182c90ec53e23f44b9be2dd19224cb/benchmarks/amtb/diagnostic_same_budget.py"
+        },
+        {
+          "path": "benchmarks/amtb/test_diagnostic_same_budget.py",
+          "bytes": 12911,
+          "sha256": "1acfcbd9b284e0c6f2566c945cb9076f01200aab56b69fa2bab1f4f22ea491ec",
+          "role": "tests",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/aa5c717cba182c90ec53e23f44b9be2dd19224cb/benchmarks/amtb/test_diagnostic_same_budget.py"
+        },
+        {
+          "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_state.py",
+          "bytes": 12080,
+          "sha256": "69b6d518aa8bf6183303c024825df86ef864251f7c134d38c899a8fe2a0ea9e2",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/aa5c717cba182c90ec53e23f44b9be2dd19224cb/vllm_ascend/worker/v2/spec_decode/tree/diagnostic_state.py"
+        },
+        {
+          "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_trace.py",
+          "bytes": 28883,
+          "sha256": "c2f1095190b6a3afdea740d473f06f6a083b00d364e1420d226356676d32a48e",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/aa5c717cba182c90ec53e23f44b9be2dd19224cb/vllm_ascend/worker/v2/spec_decode/tree/diagnostic_trace.py"
+        }
+      ],
+      "optional_files": [],
+      "excluded_historical_doc": [],
+      "base_dependencies": [
+        {
+          "path": "benchmarks/amtb/run_columnmap.py",
+          "sha256": "4c9876231e255e7c7e3522ac67349db5ebfc0807e40bada859492cd035a5b27a",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "benchmarks/amtb/gsm8k_adapter.py",
+          "sha256": "629d6c887dcdee1e7692575dddf7a05b3dc1a5642a2058de180027881a42155b",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "patches/amtb/vllm-c410-prefill-isolation.patch",
+          "sha256": "52dd6fd79c06b8f89f71cf80020fc8707e5852589c6782fd838c871176edbe69",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "docs/source/features/tree_speculation.md",
+          "sha256": "d18cfe0d9c7a7229d21ba2859c6c4a6639d653fca901f7587945ec68b9c856db",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "docs/source/features/adaptive_tree_budgets.md",
+          "sha256": "6cc73c6cd68915761cebf556d8c8e55efb00284ced6280486b4958ddeafd301b",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "patches/amtb/vllm-c410-calibration-pool-cap.patch",
+          "sha256": "30d0606174ab80b6111943f0eb5f04830a4746b65ca852debfe7f734dc9c27f8",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "docs/source/features/adaptive_tree_budget_calibration.md",
+          "sha256": "69ecceef84e637362b7adb8fad0679a68a7bb7db48cdd982826063c59ce4f59b",
+          "provided_by_base_checkout": true
+        }
+      ],
+      "existing_production_files_changed_in_measured_delta": false,
+      "publishing_strategy": "Published exact measured aa5c tip on a separate branch. Keep a detached checkout at aa5c because the unchanged CPU pair reader requires that HEAD; do not merge the two engine bases.",
+      "public_repository_url": "https://github.com/LucianWQZ/vllm-ascend",
+      "public_branch": "diagnostics/gsm-same-budget-20261207",
+      "public_branch_url": "https://github.com/LucianWQZ/vllm-ascend/tree/diagnostics/gsm-same-budget-20261207",
+      "pinned_code_url": "https://github.com/LucianWQZ/vllm-ascend/tree/aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "observed_branch_head_at_root_verification": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "pinned_code_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+      "public_tip_is_exact_measured_commit": true
+    },
+    {
+      "name": "local_projection_M_only",
+      "base_commit": "9e017bb8daaf9f93385290f653e07920805fff7c",
+      "measured_commit": "0652c03d24f79eeb201fc17da1e6f8590e9fc7fc",
+      "public_export_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "required_files": [
+        {
+          "path": "benchmarks/amtb/diagnose_gsm_target_commit.py",
+          "bytes": 10018,
+          "sha256": "8e3fec0dfa893870cecb0f61335dd27d5e51fdc035ced30c6af2e63807158ba9",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/benchmarks/amtb/diagnose_gsm_target_commit.py"
+        },
+        {
+          "path": "benchmarks/amtb/read_gsm_committed_state.py",
+          "bytes": 7392,
+          "sha256": "8dbff9dc8cc345368bc3a57cc44ddf5cf4717e9e65ed1c202b216025ff35d0a4",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/benchmarks/amtb/read_gsm_committed_state.py"
+        },
+        {
+          "path": "benchmarks/amtb/read_gsm_layer0.py",
+          "bytes": 14808,
+          "sha256": "3601c23f59266f01e8b666e81a4b2624ae65bc034ccd612b5fc7f220930d97fc",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/benchmarks/amtb/read_gsm_layer0.py"
+        },
+        {
+          "path": "tests/ut/worker/v2/spec_decode/tree/test_diagnostic_layer0.py",
+          "bytes": 23093,
+          "sha256": "6e5d0d5ceb08fb0ec0fbb9c7beb7158bf5553280993657b54347ba9aea76a6e5",
+          "role": "tests",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/tests/ut/worker/v2/spec_decode/tree/test_diagnostic_layer0.py"
+        },
+        {
+          "path": "tests/ut/worker/v2/spec_decode/tree/test_diagnostic_projection.py",
+          "bytes": 4701,
+          "sha256": "f76c43783b3ed222fc65e73ca96e7792ed2e5ba21e95a35ae0802f54384bd025",
+          "role": "tests",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/tests/ut/worker/v2/spec_decode/tree/test_diagnostic_projection.py"
+        },
+        {
+          "path": "tests/ut/worker/v2/spec_decode/tree/test_diagnostic_trace.py",
+          "bytes": 13612,
+          "sha256": "254cf10425ec9812f2c42d1f16c900330a3f7ecf527ede24df2ceaa59f74735c",
+          "role": "tests",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/tests/ut/worker/v2/spec_decode/tree/test_diagnostic_trace.py"
+        },
+        {
+          "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_layer0.py",
+          "bytes": 21882,
+          "sha256": "92edf71a1dd37276a017857421213c3f64c91c4fbaabde17a36679ec3179e02e",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/vllm_ascend/worker/v2/spec_decode/tree/diagnostic_layer0.py"
+        },
+        {
+          "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_projection.py",
+          "bytes": 11195,
+          "sha256": "64ec3c8e385f2360d22610210c0f3a18e4982b7895a164f7fe11cd38e4123f06",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/vllm_ascend/worker/v2/spec_decode/tree/diagnostic_projection.py"
+        },
+        {
+          "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_state.py",
+          "bytes": 12080,
+          "sha256": "69b6d518aa8bf6183303c024825df86ef864251f7c134d38c899a8fe2a0ea9e2",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/vllm_ascend/worker/v2/spec_decode/tree/diagnostic_state.py"
+        },
+        {
+          "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_trace.py",
+          "bytes": 28883,
+          "sha256": "c2f1095190b6a3afdea740d473f06f6a083b00d364e1420d226356676d32a48e",
+          "role": "diagnostic_code",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/vllm_ascend/worker/v2/spec_decode/tree/diagnostic_trace.py"
+        },
+        {
+          "path": "benchmarks/amtb/read_gsm_target_commit.py",
+          "bytes": 6631,
+          "sha256": "d11958397be0cbc9ee122ca7e864d44c78d20d47b4dde89145b1c9b111a5b8ae",
+          "role": "diagnostic_code",
+          "reason": "Ordered first-difference convenience reader; not needed by the exact local-projection pair reader",
+          "public_source_url": "https://github.com/LucianWQZ/vllm-ascend/blob/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4/benchmarks/amtb/read_gsm_target_commit.py"
+        }
+      ],
+      "optional_files": [],
+      "excluded_historical_doc": [
+        {
+          "path": "benchmarks/amtb/GSM_LAYER0_DIAGNOSTIC.md",
+          "bytes": 8570,
+          "sha256": "901636b7e654cde51f73f607e4af6b5e2cfc1024c40e91418cb76a0ca3ed58b3",
+          "role": "documentation",
+          "reason": "Historical server-specific examples; replace by the portable current README, retain measured code identity"
+        }
+      ],
+      "base_dependencies": [
+        {
+          "path": "benchmarks/amtb/run_columnmap.py",
+          "sha256": "4c9cc032f4c4fdd6561b7fe645f45ebadac7b5189732d0da56f6f174990a021b",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "benchmarks/amtb/gsm8k_adapter.py",
+          "sha256": "629d6c887dcdee1e7692575dddf7a05b3dc1a5642a2058de180027881a42155b",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "patches/amtb/vllm-c410-prefill-isolation.patch",
+          "sha256": "52dd6fd79c06b8f89f71cf80020fc8707e5852589c6782fd838c871176edbe69",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "docs/source/features/tree_speculation.md",
+          "sha256": "d18cfe0d9c7a7229d21ba2859c6c4a6639d653fca901f7587945ec68b9c856db",
+          "provided_by_base_checkout": true
+        },
+        {
+          "path": "docs/source/features/adaptive_tree_budgets.md",
+          "sha256": "6cc73c6cd68915761cebf556d8c8e55efb00284ced6280486b4958ddeafd301b",
+          "provided_by_base_checkout": true
+        }
+      ],
+      "existing_production_files_changed_in_measured_delta": false,
+      "publishing_strategy": "Published code-only export from public v1 base; all 11 Python files retain measured 0652 bytes. Documentation successors may advance the branch; pin the code commit for source identity. No device rerun on the export.",
+      "public_repository_url": "https://github.com/LucianWQZ/vllm-ascend",
+      "public_branch": "diagnostics/gsm-projection-repro-20261207",
+      "public_branch_url": "https://github.com/LucianWQZ/vllm-ascend/tree/diagnostics/gsm-projection-repro-20261207",
+      "pinned_code_url": "https://github.com/LucianWQZ/vllm-ascend/tree/3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "observed_branch_head_at_root_verification": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "pinned_code_commit": "3e297026fccec418fe0b18f5e0f7f340cc6cc9e4",
+      "public_export_python_file_count": 11,
+      "public_export_python_bytes_identical_to_measured_commit": true,
+      "public_export_device_rerun": false
+    }
+  ],
+  "CPU_readers": [
+    {
+      "path": "readers/read_same_n15.py",
+      "bytes": 34438,
+      "sha256": "f53939b50d3f6e0fe7e96995f463e2e7bea256d23eb513f8c8b8bdbdcd49a25e",
+      "copied_unchanged": true,
+      "default_input_reads": 0
+    },
+    {
+      "path": "readers/read_projection_replay.py",
+      "bytes": 9722,
+      "sha256": "34a2be58ad36b9d3e5c1e6aa932e4f3d656ca3cdf9241ef727ed708690def574",
+      "copied_unchanged": true,
+      "default_input_reads": 0
+    }
+  ],
+  "excluded_payloads": [
+    "models or full projection weights",
+    "PT tensors",
+    "raw logs or session history",
+    "private runbooks and launch receipts",
+    "unvalidated full-Target restore DEV"
+  ],
+  "source_exports_created": true,
+  "shared_added_paths": [
+    {
+      "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_state.py",
+      "byte_identical": true,
+      "sha256": "69b6d518aa8bf6183303c024825df86ef864251f7c134d38c899a8fe2a0ea9e2"
+    },
+    {
+      "path": "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_trace.py",
+      "byte_identical": true,
+      "sha256": "c2f1095190b6a3afdea740d473f06f6a083b00d364e1420d226356676d32a48e"
+    }
+  ],
+  "single_checkout_supported": false,
+  "single_archive_front_door_supported": true,
+  "strict_same_budget_HEAD": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+  "projection_reader_HEAD_guard": false,
+  "private_history_rule": "Do not publish an unfiltered Git bundle of the private repository. Preserve the two code identities without including experiment or session history.",
+  "source_reference_verification": "Root reported normal push and independent remote head verification; the entry-pack preparer did not repeat network calls",
+  "entry_pack_publication_pending": true,
+  "same_budget_branch_must_remain_exact_for_reader": true,
+  "projection_branch_may_advance_for_docs_only": true
+}

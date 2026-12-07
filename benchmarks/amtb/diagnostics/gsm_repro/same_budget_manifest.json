@@ -1,0 +1,10 @@
+{
+  "source_commit": "aa5c717cba182c90ec53e23f44b9be2dd19224cb",
+  "new_diagnostic_files": {
+    "benchmarks/amtb/diagnose_gsm_same_budget.py": "fb05d1336f9cf01f4e34ae1f87021a435dea420b27619ac5c8767db663098039",
+    "benchmarks/amtb/diagnostic_same_budget.py": "feec611247bacbecdf4827b958995c1469fc16565f9521971376913d8d80cc31",
+    "benchmarks/amtb/test_diagnostic_same_budget.py": "1acfcbd9b284e0c6f2566c945cb9076f01200aab56b69fa2bab1f4f22ea491ec",
+    "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_state.py": "69b6d518aa8bf6183303c024825df86ef864251f7c134d38c899a8fe2a0ea9e2",
+    "vllm_ascend/worker/v2/spec_decode/tree/diagnostic_trace.py": "c2f1095190b6a3afdea740d473f06f6a083b00d364e1420d226356676d32a48e"
+  }
+}
