@@ -148,6 +148,25 @@ def fixture(directory, adaptive, suffix=""):
 
 
 class TestCompareContinuous(unittest.TestCase):
+    def test_public_open_arrival_annotations_preserve_schedule_validation(self):
+        with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
+            root = Path(directory)
+            paths = [fixture(root, adaptive) for adaptive in (False, True)]
+            arrivals = root / "arrivals.json"
+            arrivals.write_text(json.dumps([dict(group="task", at_s=0, phase="recovery")]))
+            for path, raw in paths:
+                raw["load_plan"][0].update(
+                    arrivals=[0], arrival_file=str(arrivals), arrival_file_sha256=C.common.digest(arrivals)
+                )
+                raw["services"][0]["mode"] = "open"
+                path.write_text(json.dumps(raw))
+            report = C.compare([paths[0][0]], [paths[1][0]])
+            self.assertEqual(report["primary_totals"]["effect"]["hot_wall_reduction_fraction"], 0.5)
+            paths[1][1]["load_plan"][0]["arrivals"] = [0.1]
+            paths[1][0].write_text(json.dumps(paths[1][1]))
+            with self.assertRaisesRegex(ValueError, "arrival program changed"):
+                C.compare([paths[0][0]], [paths[1][0]])
+
     def test_equal_work_recomputes_totals_and_does_not_expand_n(self):
         with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
             root = Path(directory)

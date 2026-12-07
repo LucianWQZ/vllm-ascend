@@ -162,7 +162,8 @@ def load_arm(path, mode, input_root, reference):
         require(
             arrivals is None
             or len(arrivals) == len(rows)
-            and arrivals == [dict(group=r["group"], at_s=t) for r, t in zip(rows, plan["arrivals"])],
+            and [dict(group=r["group"], at_s=r["at_s"]) for r in arrivals]
+            == [dict(group=r["group"], at_s=t) for r, t in zip(rows, plan["arrivals"])],
             "Frozen external arrival program changed",
         )
         plans[plan["label"]] = (plan, rows)
