@@ -51,8 +51,10 @@ class ContinuousReplayTests(unittest.TestCase):
     def service(self, fail=False):
         engine = Engine(fail)
         llm = SimpleNamespace(llm_engine=engine, collective_rpc=lambda *a, **kw: [])
-        rows = [{"group": g, "duration": d, "sampling": {"max_tokens": 16}}
-                for g, d in (("long", 6), ("short1", 1), ("short2", 1), ("short3", 1))]
+        rows = [
+            {"group": g, "duration": d, "sampling": {"max_tokens": 16}}
+            for g, d in (("long", 6), ("short1", 1), ("short2", 1), ("short3", 1))
+        ]
         return engine, llm, rows
 
     def patches(self):
@@ -79,8 +81,7 @@ class ContinuousReplayTests(unittest.TestCase):
         _, llm, rows = self.service(fail=True)
         sink = []
         with self.patches(), self.assertRaisesRegex(RuntimeError, "injected"):
-            replay.run_service(llm, None, lambda **kwargs: kwargs, rows, label="test", concurrency=2,
-                               service_sink=sink)
+            replay.run_service(llm, None, lambda **kwargs: kwargs, rows, label="test", concurrency=2, service_sink=sink)
         self.assertFalse(sink[0]["completed"])
         self.assertTrue(sink[0]["client_outstanding_ids"])
         self.assertEqual(["short3"], sink[0]["not_submitted_groups"])
@@ -99,6 +100,42 @@ class ContinuousReplayTests(unittest.TestCase):
             path.write_text(json.dumps([{"group": "b", "at_s": 0}, {"group": "a", "at_s": 1}]))
             with self.assertRaisesRegex(ValueError, "order"):
                 replay.arrival_times(path, rows)
+
+    def test_load_plan_uses_relative_paths_and_real_concurrency_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "requests.json").write_text("[]")
+            plan = path / "plan.json"
+            plan.write_text(json.dumps([{"label": "low", "requests": "requests.json", "concurrency": 2}]))
+            args = SimpleNamespace(load_plan=str(plan), requests=None, arrivals=None, max_num_seqs=4)
+            with patch.object(replay, "load_requests", return_value=[{"group": "a"}]):
+                result = replay.load_plan(args)
+            self.assertEqual(str(path / "requests.json"), result[0]["request_file"])
+            self.assertEqual(2, result[0]["concurrency"])
+            args.max_num_seqs = 1
+            with self.assertRaisesRegex(ValueError, "concurrency"):
+                replay.load_plan(args)
+
+    def test_terminal_is_excluded_and_repeated_input_requires_full_ids(self):
+        rows = [{"group": "a", "text": "input", "sampling": {"max_tokens": 8}}]
+        answer = {"output_token_ids": [7, 8, 99], "text": "answer", "finish_reason": "stop", "stop_reason": None}
+        record = {
+            "group": "a",
+            "rendered_input_ids": [1, 2],
+            "output": {"finished": True, "input_token_ids": [1, 2], "outputs": [answer]},
+        }
+        service = {"completed": True, "requests": [record]}
+        oracle = SimpleNamespace(grade=lambda *args: {"passed": True})
+        reference = {}
+        with patch.object(common, "oracle_module", return_value=oracle):
+            replay.qualify_service(service, rows, {99}, reference)
+            self.assertEqual(2, record["output_tokens_before_terminal"])
+            answer["output_token_ids"] = [7, 99, 8]
+            with self.assertRaisesRegex(ValueError, "beyond EOS"):
+                replay.qualify_service(service, rows, {99}, reference)
+            answer["output_token_ids"] = [7, 9, 99]
+            with self.assertRaisesRegex(ValueError, "greedy output differs"):
+                replay.qualify_service(service, rows, {99}, reference)
 
 
 if __name__ == "__main__":

@@ -29,11 +29,46 @@ def arrival_times(path, rows):
     common.require([r["group"] for r in rows] == [r["group"] for r in plan], "Arrival order must match inputs")
     times = [r["at_s"] for r in plan]
     common.require(
-        all(type(t) in (int, float) and 0 <= t < float("inf") for t in times)
-        and times == sorted(times),
+        all(type(t) in (int, float) and 0 <= t < float("inf") for t in times) and times == sorted(times),
         "Finite, nonnegative, monotone external arrival times required",
     )
     return times
+
+
+def load_plan(args):
+    """One engine may run several isolated calibration load conditions."""
+    if not args.load_plan:
+        common.require(args.requests, "--requests or --load-plan required")
+        specs = [
+            {"label": "default", "requests": args.requests, "concurrency": args.concurrency, "arrivals": args.arrivals}
+        ]
+        base = Path.cwd()
+    else:
+        common.require(not args.requests and not args.arrivals, "Load plan owns request and arrival paths")
+        specs, base = common.read(args.load_plan), Path(args.load_plan).resolve().parent
+    common.require(type(specs) is list and specs, "Nonempty load plan required")
+    common.require(len({s["label"] for s in specs}) == len(specs), "Unique load band labels required")
+    plans = []
+    for spec in specs:
+        common.require(isinstance(spec["label"], str) and spec["label"], "Nonempty load band label required")
+        concurrency = spec["concurrency"]
+        common.require(type(concurrency) is int and 1 <= concurrency <= args.max_num_seqs, "Invalid concurrency")
+        path = (base / spec["requests"]).resolve()
+        rows = load_requests(path)
+        arrival = (base / spec["arrivals"]).resolve() if spec.get("arrivals") else None
+        plans.append(
+            {
+                "label": spec["label"],
+                "rows": rows,
+                "concurrency": concurrency,
+                "arrivals": arrival_times(arrival, rows) if arrival else None,
+                "request_file": str(path),
+                "request_file_sha256": common.digest(path),
+                "arrival_file": str(arrival) if arrival else None,
+                "arrival_file_sha256": common.digest(arrival) if arrival else None,
+            }
+        )
+    return plans
 
 
 def wait_for_output(engine, timeout):
@@ -48,8 +83,9 @@ def wait_for_output(engine, timeout):
         return outputs.not_empty.wait_for(lambda: bool(outputs.queue), timeout)
 
 
-def run_service(llm, tokenizer, sampling_class, rows, *, label, concurrency, arrivals=None, timeout_s=600,
-                service_sink=None):
+def run_service(
+    llm, tokenizer, sampling_class, rows, *, label, concurrency, arrivals=None, timeout_s=600, service_sink=None
+):
     common.require(not llm.llm_engine.has_unfinished_requests(), "A service must start after native retirement")
     service = {"label": label, "requests": [], "completed": False, "mode": "open" if arrivals else "closed"}
     if service_sink is not None:
@@ -75,7 +111,8 @@ def run_service(llm, tokenizer, sampling_class, rows, *, label, concurrency, arr
                 row = rows[next_index]
                 request_id = f"{label}/{row['group']}"
                 record = {
-                    "group": row["group"], "external_id": request_id,
+                    "group": row["group"],
+                    "external_id": request_id,
                     "scheduled_arrival_s": scheduled,
                     "client_live_at_enqueue": sorted(live),
                 }
@@ -127,9 +164,36 @@ def run_service(llm, tokenizer, sampling_class, rows, *, label, concurrency, arr
         service["not_submitted_groups"] = [r["group"] for r in rows[next_index:]]
 
 
+def qualify_service(service, rows, eos_ids, reference):
+    """Offline output checks; successful completion alone is insufficient."""
+    common.require(service["completed"], "Incomplete services cannot qualify")
+    by_group, oracle = {r["group"]: r for r in rows}, common.oracle_module()
+    common.require({r["group"] for r in service["requests"]} == set(by_group), "Request set changed")
+    for record in service["requests"]:
+        output, row = record["output"], by_group[record["group"]]
+        common.require(output["finished"] and len(output["outputs"]) == 1, "One finished greedy output required")
+        common.require(output["input_token_ids"] == record["rendered_input_ids"], "Input IDs changed")
+        answer = output["outputs"][0]
+        ids = answer["output_token_ids"]
+        common.require(ids and all(type(t) is int and t >= 0 for t in ids), "Complete token IDs required")
+        common.require(answer["finish_reason"] == "stop", "Truncation or failure cannot qualify")
+        common.require(answer["stop_reason"] is None or answer["stop_reason"] in eos_ids, "Unexpected stop reason")
+        terminal = next((i for i, token in enumerate(ids) if token in eos_ids), None)
+        common.require(terminal is None or terminal == len(ids) - 1, "Output continues beyond EOS")
+        common.require(len(ids) <= row["sampling"]["max_tokens"], "Output exceeds the frozen cap")
+        record["output_tokens_before_terminal"] = len(ids) if terminal is None else terminal
+        record["oracle"] = oracle.grade(row["text"], answer["text"])
+        common.require(record["oracle"]["passed"], "Exact CSV transformation failed")
+        signature = {k: answer[k] for k in ("output_token_ids", "text", "finish_reason", "stop_reason")}
+        key = tuple(record["rendered_input_ids"])
+        common.require(key not in reference or reference[key] == signature, "Same-input greedy output differs")
+        reference[key] = signature
+
+
 def summarize(service):
     completed = [r for r in service["requests"] if "output" in r]
-    tokens = sum(len(r["output"]["outputs"][0]["output_token_ids"]) for r in completed)
+    tokens = sum(r["output_tokens_before_terminal"] for r in completed)
+    returned_ids = sum(len(r["output"]["outputs"][0]["output_token_ids"]) for r in completed)
     by_id = {r["external_id"]: r for r in completed}
     overlap = []
     for new in completed:
@@ -138,8 +202,11 @@ def summarize(service):
             if old and new.get("first_chunk_s", float("inf")) < old["finished_s"]:
                 overlap.append({"new": new["group"], "old": old["group"]})
     return {
-        "label": service["label"], "completed": service["completed"],
-        "request_count": len(completed), "output_tokens": tokens,
+        "label": service["label"],
+        "completed": service["completed"],
+        "request_count": len(completed),
+        "output_tokens": tokens,
+        "returned_token_ids_including_terminal": returned_ids,
         "complete_hot_wall_s": service["complete_hot_wall_s"],
         "token_per_s": tokens / service["complete_hot_wall_s"],
         "overlap_pairs_from_ordered_client_chunks": overlap,
@@ -150,30 +217,51 @@ def summarize(service):
 def execute(args):
     from vllm import LLM, SamplingParams
 
-    common.require(args.model and args.draft and args.requests and args.output, "Explicit model, draft, data, output required")
-    rows = load_requests(args.requests)
-    common.require(1 <= args.concurrency <= args.max_num_seqs, "Invalid closed-loop concurrency")
-    common.require(1 <= args.warmup_requests <= len(rows), "Nonempty warmup required")
+    common.require(args.model and args.draft and args.output, "Explicit model, draft, data, output required")
+    plans = load_plan(args)
+    warm_rows = load_requests(args.warmup_file) if args.warmup_file else plans[0]["rows"]
+    common.require(1 <= args.warmup_requests <= len(warm_rows), "Nonempty warmup required")
     common.require(args.repeats >= 1, "Positive repeat count required")
-    arrivals = arrival_times(args.arrivals, rows) if args.arrivals else None
     out = Path(args.output)
     common.require(not out.exists(), "Fresh output directory required")
     out.mkdir(parents=True)
-    raw = {"schema": "continuous-tree-raw-v2", "quality_qualified": False, "args": vars(args),
-           "services": [], "warmup_services": []}
+    raw = {
+        "schema": "continuous-tree-raw-v2",
+        "quality_qualified": False,
+        "args": vars(args),
+        "services": [],
+        "warmup_services": [],
+    }
     # OFF uses the requested native default; it is not silently changed to48.
     config = {"budget": args.native_budget, "candidate_size": 64, "amtb": args.amtb, "amtb_profile": args.amtb_profile}
     if args.fixed_budget is not None:
         config["amtb_fixed_budget"] = args.fixed_budget
+    if args.calibration_profile:
+        config["amtb_calibration_profile"] = common.read(args.calibration_profile)
+    if args.hard_budget_cap is not None:
+        config["amtb_max_budget"] = args.hard_budget_cap
     cold = time.perf_counter()
     llm = LLM(
-        model=args.model, dtype="bfloat16", tensor_parallel_size=2,
-        max_num_seqs=args.max_num_seqs, max_model_len=args.context,
-        max_num_batched_tokens=args.context, gpu_memory_utilization=0.85,
-        seed=42, compilation_config={"mode": 0, "cudagraph_mode": "NONE"},
-        enable_chunked_prefill=False, enable_prefix_caching=False,
-        async_scheduling=False, enforce_eager=True, per_request_spec_decode_metrics="detailed",
-        speculative_config={"method": "dflash", "model": args.draft, "num_speculative_tokens": 15, "enforce_eager": True},
+        model=args.model,
+        dtype="bfloat16",
+        tensor_parallel_size=2,
+        max_num_seqs=args.max_num_seqs,
+        max_model_len=args.context,
+        max_num_batched_tokens=args.context,
+        gpu_memory_utilization=0.85,
+        seed=42,
+        compilation_config={"mode": 0, "cudagraph_mode": "NONE"},
+        enable_chunked_prefill=False,
+        enable_prefix_caching=False,
+        async_scheduling=False,
+        enforce_eager=True,
+        per_request_spec_decode_metrics="detailed",
+        speculative_config={
+            "method": "dflash",
+            "model": args.draft,
+            "num_speculative_tokens": 15,
+            "enforce_eager": True,
+        },
         additional_config={"tree_spec_config": config},
     )
     raw["cold_load_and_ready_s"] = time.perf_counter() - cold
@@ -182,20 +270,48 @@ def execute(args):
         raw["loaded_worker_identity"] = loaded
         raw["loaded_source_identity"] = common.source_identity(loaded)
         tokenizer = llm.get_tokenizer()
-        warm = run_service(llm, tokenizer, SamplingParams, rows[:args.warmup_requests], label="warm",
-                           concurrency=args.concurrency, service_sink=raw["warmup_services"])
+        eos_identity = {
+            "renderer": llm.renderer.get_eos_token_id(),
+            "generation_config": llm.input_processor.generation_config_fields.get("eos_token_id"),
+        }
+        eos_ids = set()
+        for value in eos_identity.values():
+            eos_ids.update([] if value is None else ([value] if type(value) is int else value))
+        common.require(eos_ids and all(type(t) is int and t >= 0 for t in eos_ids), "Actual EOS IDs required")
+        raw["eos_identity"] = dict(eos_identity, effective_ids=sorted(eos_ids))
+        raw["load_plan"] = [{k: v for k, v in p.items() if k != "rows"} for p in plans]
+        reference = {}
+        warm = run_service(
+            llm,
+            tokenizer,
+            SamplingParams,
+            warm_rows[: args.warmup_requests],
+            label="warm",
+            concurrency=min(args.concurrency, args.max_num_seqs),
+            service_sink=raw["warmup_services"],
+        )
         raw["warmup"] = warm
+        qualify_service(warm, warm_rows[: args.warmup_requests], eos_ids, reference)
         common.write_json(out / "raw_results.json", raw)
         for repeat in range(args.repeats):
-            service = run_service(llm, tokenizer, SamplingParams, rows, label=f"measure_{repeat}",
-                                  concurrency=args.concurrency, arrivals=arrivals, timeout_s=args.timeout,
-                                  service_sink=raw["services"])
-            # Offline correctness is not part of per-request production execution.
-            oracle, by_group = common.oracle_module(), {r["group"]: r for r in rows}
-            for record in service["requests"]:
-                record["oracle"] = oracle.grade(by_group[record["group"]]["text"], record["output"]["outputs"][0]["text"])
-            common.write_json(out / "raw_results.json", raw)
+            for plan in plans:
+                service = run_service(
+                    llm,
+                    tokenizer,
+                    SamplingParams,
+                    plan["rows"],
+                    label=f"measure_{repeat}/{plan['label']}",
+                    concurrency=plan["concurrency"],
+                    arrivals=plan["arrivals"],
+                    timeout_s=args.timeout,
+                    service_sink=raw["services"],
+                )
+                service.update(band=plan["label"], repeat=repeat, request_file_sha256=plan["request_file_sha256"])
+                # Offline correctness is not part of per-request production execution.
+                qualify_service(service, plan["rows"], eos_ids, reference)
+                common.write_json(out / "raw_results.json", raw)
         raw["summaries"] = [summarize(s) for s in raw["services"]]
+        raw["intra_arm_output_checks_passed"] = True
         common.write_json(out / "raw_results.json", raw)
         print(json.dumps(raw["summaries"]))
     finally:
@@ -209,16 +325,30 @@ def main(argv=None):
     parser.add_argument("--model")
     parser.add_argument("--draft")
     parser.add_argument("--requests")
+    parser.add_argument("--load-plan", help="Calibration list of {label, requests, concurrency, arrivals?}")
     parser.add_argument("--output")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
-    parser.add_argument("--amtb-profile", default="finite8_15_32_v1", help="Must match an actually implemented controller")
+    parser.add_argument(
+        "--amtb-profile", default="continuous_v2", help="Must match an actually implemented controller"
+    )
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
-    parser.add_argument("--fixed-budget", type=int, choices=(15, 32, 48), help="Internal continuous-controller ablation")
+    parser.add_argument(
+        "--fixed-budget", type=int, choices=(15, 32, 48), help="Internal continuous-controller ablation"
+    )
+    parser.add_argument(
+        "--calibration-profile", help="Generated profile JSON, checked against the actual worker identity"
+    )
+    parser.add_argument("--hard-budget-cap", type=int, choices=(15, 32, 48), help="Explicit customer upper limit")
     parser.add_argument("--max-num-seqs", type=int, default=8)
     parser.add_argument("--context", type=int, default=2048)
     parser.add_argument("--concurrency", type=int, default=8)
-    parser.add_argument("--arrivals", help="Open-loop list of {group, at_s}; otherwise closed-loop immediate replacement")
+    parser.add_argument(
+        "--arrivals", help="Open-loop list of {group, at_s}; otherwise closed-loop immediate replacement"
+    )
     parser.add_argument("--warmup-requests", type=int, default=8)
+    parser.add_argument(
+        "--warmup-file", help="Separate warmup input population; otherwise reuse input tasks transparently"
+    )
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args(argv)
