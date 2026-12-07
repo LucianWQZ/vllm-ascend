@@ -115,6 +115,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "v1/core/kv_cache_manager.py",
             "v1/core/single_type_kv_cache_manager.py",
             "v1/core/kv_cache_coordinator.py",
+            "v1/core/kv_cache_planning.py",
             "v1/worker/gpu/model_runner.py",
             "v1/worker/gpu/spec_decode/utils.py",
         )

@@ -244,15 +244,19 @@ class TestCalibrationCollector(unittest.TestCase):
             ({"hard_budget_cap": True}, "not supported"),
             ({"hard_budget_cap": 16}, "not supported"),
             ({"fallback_budget": 15.0}, "not supported"),
+            ({"num_gpu_blocks": True}, "num_gpu_blocks"),
+            ({"num_gpu_blocks": 0}, "num_gpu_blocks"),
+            ({"num_gpu_blocks": 1000.0}, "num_gpu_blocks"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for changes in ({}, capped, {**capped, "reference_budget": 15}):
+            for changes in ({}, capped, {**capped, "reference_budget": 15}, {"num_gpu_blocks": 1000}):
                 plan, args = self.plan_fixture(root, **changes)
                 args.plan.write_text(json.dumps(plan))
                 result = self.collector.collect(args)
                 self.assertEqual(result["reference_budget"], changes.get("reference_budget", 48))
                 self.assertEqual(result["hard_budget_cap"], changes.get("hard_budget_cap", 48))
+                self.assertEqual(result["num_gpu_blocks"], changes.get("num_gpu_blocks"))
             for changes, error in invalid + [
                 ({"min_context": 1}, "narrow context"),
                 ({"max_context": 1024}, "narrow context"),
@@ -287,10 +291,12 @@ class TestCalibrationCollector(unittest.TestCase):
                 ("OFF_context", "resource limits"),
                 ("OFF_maxseq", "resource limits"),
                 ("OFF_cap", "resource limits"),
+                ("OFF_pool", "resource limits"),
                 ("ON_capacity", "actual ON C48"),
                 ("ON_context", "resource limits"),
                 ("ON_maxseq", "resource limits"),
                 ("ON_cap", "resource limits"),
+                ("ON_pool", "resource limits"),
                 ("ON_source", "source contracts differ"),
                 ("ON_eos", "EOS contract changed"),
                 ("ON_second_resources", "resource identity changed"),
@@ -308,6 +314,8 @@ class TestCalibrationCollector(unittest.TestCase):
                     else {"reference_budget": reference_budget, "hard_budget_cap": cap, "budgets": [15, 24]}
                 )
                 plan, args = self.plan_fixture(root, **changes)
+                if damage in ("OFF_pool", "ON_pool"):
+                    plan["num_gpu_blocks"] = 2000
                 args.plan.write_text(json.dumps(plan))
                 args.run = True
                 signature = {f"unit-{i}": ([7], [42, 151645], "unit", "stop", None) for i in range(8)}
@@ -323,6 +331,7 @@ class TestCalibrationCollector(unittest.TestCase):
                     reference_budget=reference_budget,
                     cap=cap,
                     root=root,
+                    plan=plan,
                 ):
                     calls.append(argv)
                     role = argv[argv.index("--amtb") + 1]
@@ -338,6 +347,10 @@ class TestCalibrationCollector(unittest.TestCase):
                     eos = [151645]
                     if damage == f"{role}_capacity":
                         capacity = 32
+                    if plan.get("num_gpu_blocks") is not None:
+                        actual["resource_limits"]["num_blocks"] = plan["num_gpu_blocks"]
+                    if damage == f"{role}_pool":
+                        actual["resource_limits"]["num_blocks"] += 1
                     for field, key in (
                         ("context", "max_model_len"),
                         ("maxseq", "max_num_seqs"),
@@ -387,10 +400,14 @@ class TestCalibrationCollector(unittest.TestCase):
                     self.collector.collect(args)
                 self.assertEqual(calls[0][calls[0].index("--native-budget") + 1], str(reference_budget))
                 self.assertNotIn("--hard-budget-cap", calls[0])
+                if plan.get("num_gpu_blocks") is not None:
+                    self.assertEqual(calls[0][calls[0].index("--num-gpu-blocks") + 1], str(plan["num_gpu_blocks"]))
                 if len(calls) > 1:
                     self.assertEqual(calls[1][calls[1].index("--native-budget") + 1], "48")
                     self.assertEqual(calls[1][calls[1].index("--hard-budget-cap") + 1], str(cap))
                     self.assertEqual(calls[1][calls[1].index("--fixed-budget") + 1], "15")
+                    if plan.get("num_gpu_blocks") is not None:
+                        self.assertEqual(calls[1][calls[1].index("--num-gpu-blocks") + 1], str(plan["num_gpu_blocks"]))
                 self.assertFalse((args.output / "profile.json").exists())
 
     def test_dry_plan_and_model_call_bound_do_not_load_models(self):

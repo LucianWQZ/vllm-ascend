@@ -338,6 +338,13 @@ class ContinuousReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot enable tree"):
             replay.decoding_options(args, {})
 
+    def test_explicit_pool_limit_reaches_native_cache_configuration(self):
+        self.assertEqual({}, replay.cache_options(SimpleNamespace(num_gpu_blocks=None)))
+        self.assertEqual({"num_gpu_blocks_override": 2176}, replay.cache_options(SimpleNamespace(num_gpu_blocks=2176)))
+        for value in (0, -1, True, 2176.0, "2176"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "state-pool limit"):
+                replay.cache_options(SimpleNamespace(num_gpu_blocks=value))
+
     def test_load_plan_uses_relative_paths_and_real_concurrency_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

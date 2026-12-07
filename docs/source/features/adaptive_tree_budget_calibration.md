@@ -42,6 +42,7 @@ to that file; replace the model paths with the installed, validated pair.
   "draft": "/path/to/Qwen3.8-27B-DFlash2",
   "context": 2048,
   "max_num_seqs": 8,
+  "num_gpu_blocks": 2176,
   "reference_budget": 48,
   "hard_budget_cap": 48,
   "budgets": [15, 24, 32, 48],
@@ -62,12 +63,23 @@ context range, `min_context=0` (the default) and `max_context=2048`. It does not
 measure context strata; narrower bands are rejected rather than labelled as
 calibrated. Load bands may still divide the actual proposal request count.
 
+`num_gpu_blocks` pins the actual shared state-pool block count across model
+instances. Choose this deployment limit below the measured capacity; 2176 is
+an example for the current development machine, not a hardware-independent
+constant. Apply `patches/amtb/vllm-c410-calibration-pool-cap.patch` to the pinned
+core: it rejects a requested pool larger than either worker's real profiled
+capacity before allocation. All reference and candidate instances receive the
+same limit, and collection checks the actual allocated count. Without an
+explicit pool limit, small startup-profile fluctuations can invalidate the
+strict resource identity; the collector does not silently merge such runs.
+
 For a separate capacity-four condition, retain the model/draft/context fields
 above and explicitly replace the remaining configuration with:
 
 ```json
 {
   "max_num_seqs": 4,
+  "num_gpu_blocks": 1500,
   "reference_budget": 24,
   "hard_budget_cap": 24,
   "budgets": [15, 24],
@@ -119,6 +131,10 @@ the customer cap and physical C48. ON candidates must retain identical full
 deployment identities. Native OFF and ON may have different measured cache
 block counts; their model/source/runtime, input, renderer/EOS and full output
 contracts must still match.
+When `num_gpu_blocks` is specified, OFF and ON must both report that exact
+count. This does not imply that different native layouts consume identical
+bytes per block; physical capacity, allocation geometry and memory limits
+remain part of the reported system comparison.
 
 ## Select from retained measurements
 

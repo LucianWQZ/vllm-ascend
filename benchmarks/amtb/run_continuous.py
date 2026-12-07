@@ -352,6 +352,18 @@ def decoding_options(args, config):
     }
 
 
+def cache_options(args):
+    """Keep a deployment's state pool identical across candidate instances.
+
+    The pinned core patch rejects a requested pool larger than the capacity
+    actually profiled on either worker. A smaller pool is an explicit resource
+    limit, not evidence that lowering a tree budget releases live state.
+    """
+    blocks = getattr(args, "num_gpu_blocks", None)
+    common.require(blocks is None or type(blocks) is int and blocks > 0, "Positive integer state-pool limit required")
+    return {} if blocks is None else {"num_gpu_blocks_override": blocks}
+
+
 def execute(args):
     from vllm import LLM, SamplingParams
 
@@ -367,6 +379,7 @@ def execute(args):
     warm_rows = load_requests(args.warmup_file) if args.warmup_file else plans[0]["rows"]
     common.require(1 <= args.warmup_requests <= len(warm_rows), "Nonempty warmup required")
     common.require(args.repeats >= 1, "Positive repeat count required")
+    pool_options = cache_options(args)
     out = Path(args.output)
     common.require(not out.exists(), "Fresh output directory required")
     out.mkdir(parents=True)
@@ -405,6 +418,7 @@ def execute(args):
         enable_prefix_caching=False,
         async_scheduling=False,
         enforce_eager=True,
+        **pool_options,
         **decoding,
     )
     raw["cold_load_and_ready_s"] = time.perf_counter() - cold
@@ -490,6 +504,9 @@ def main(argv=None):
     )
     parser.add_argument("--hard-budget-cap", type=int, choices=(15, 24, 32, 48), help="Explicit customer upper limit")
     parser.add_argument("--max-num-seqs", type=int, default=8)
+    parser.add_argument(
+        "--num-gpu-blocks", type=int, help="Identical state-pool limit for all arms; requires the pinned pool-cap patch"
+    )
     parser.add_argument("--context", type=int, default=2048)
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument(

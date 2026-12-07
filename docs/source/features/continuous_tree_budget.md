@@ -12,9 +12,16 @@ This is an increment on [AMTB V1](https://github.com/LucianWQZ/vllm-ascend/pull/
 and its [tree runtime prerequisite](https://github.com/LucianWQZ/vllm-ascend/pull/1).
 Its PR base is `feat/amtb-dynamic-tree-v1`. Use public core commit
 `c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15` and the existing
-`patches/amtb/vllm-c410-prefill-isolation.patch`, following the
+`patches/amtb/vllm-c410-prefill-isolation.patch` and
+`patches/amtb/vllm-c410-calibration-pool-cap.patch`, following the
 [runtime installation guide](tree_speculation.md#install-the-pinned-core) and
 [AMTB installation instructions](adaptive_tree_budgets.md#installation).
+
+Apply the second patch with `git apply /path/to/vllm-ascend/patches/amtb/vllm-c410-calibration-pool-cap.patch`
+in the pinned core checkout. It checks an explicitly requested state-pool
+limit against the actual memory profile on each worker. The replay's optional
+`--num-gpu-blocks` passes this shared resource limit to every compared arm;
+the generated profile also binds the actual allocated pool count.
 
 The development lane is Ascend A3, Qwen3.8-27B + DFlash2, BF16, TP2, greedy
 single-output text, eager/synchronous execution, context/scheduling limit 2048,

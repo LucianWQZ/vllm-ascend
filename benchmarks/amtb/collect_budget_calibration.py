@@ -195,6 +195,11 @@ def collect(args):
         type(plan["max_num_seqs"]) is int and 1 <= plan["max_num_seqs"] <= caps.max_requests,
         "Unsupported continuous request capacity",
     )
+    pool_blocks = plan.get("num_gpu_blocks")
+    require(
+        pool_blocks is None or type(pool_blocks) is int and pool_blocks > 0,
+        "Positive integer num_gpu_blocks required",
+    )
     budgets = plan.get("budgets", list(caps.budgets))
     require(budgets and len(budgets) == len(set(budgets)), "Unique calibration candidates required")
     reference_budget = plan.get("reference_budget", 48)
@@ -252,6 +257,7 @@ def collect(args):
             "budgets": budgets,
             "reference_budget": reference_budget,
             "hard_budget_cap": hard_budget_cap,
+            "num_gpu_blocks": pool_blocks,
             "runner_available": runner.is_file(),
             "model_loads": len(budgets) + 1,
             "measured_services": len(loads) * repeats * (len(budgets) + 1),
@@ -315,6 +321,8 @@ def collect(args):
             ]
             if budget is not None:
                 argv.extend(("--fixed-budget", str(budget), "--hard-budget-cap", str(hard_budget_cap)))
+            if pool_blocks is not None:
+                argv.extend(("--num-gpu-blocks", str(pool_blocks)))
             journal = {"budget": budget, "remaining_deadline_s": remaining}
             state["runs"].append(journal)
             write(args.output / "collection_state.json", state)
@@ -324,7 +332,8 @@ def collect(args):
             require(
                 limits["max_model_len"] == plan["context"]
                 and limits["max_num_seqs"] == plan["max_num_seqs"]
-                and limits["max_tree_budget"] == (reference_budget if budget is None else hard_budget_cap),
+                and limits["max_tree_budget"] == (reference_budget if budget is None else hard_budget_cap)
+                and (pool_blocks is None or limits.get("num_blocks") == pool_blocks),
                 "Actual calibration resource limits differ from the plan",
             )
             eos_ids = raw.get("eos_identity", {}).get("effective_ids")
