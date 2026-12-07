@@ -460,6 +460,12 @@ class NPUWorker(WorkerBase):
 
         return tree_speculation_status(self, synchronize=synchronize)
 
+    def target_only_status(self, synchronize: bool = False) -> dict:
+        """Inspect a non-speculative V2 worker and optionally drain its device."""
+        from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import target_only_status
+
+        return target_only_status(self, synchronize=synchronize)
+
     def shutdown(self) -> None:
         state = getattr(getattr(self, "model_runner", None), "eplb_state", None)
         if isinstance(state, AscendEplbState):

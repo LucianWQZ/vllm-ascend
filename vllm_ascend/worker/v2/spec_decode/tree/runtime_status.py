@@ -114,3 +114,80 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         loaded_builder_source=spec.tree_builder.build.__func__.__code__.co_filename,
         loaded_handler_source=type(handler).set_draft_tokens.__code__.co_filename,
     )
+
+
+def target_only_status(worker, *, synchronize: bool = False) -> dict:
+    """Inspect a real non-speculative V2 worker and its native retirement.
+
+    Call once while idle before warmup to enable the existing sampler's host
+    counters. This does not instantiate a drafter or change its token budget.
+    Tree status remains a separate RPC, including its calibration identity.
+    """
+    runner = worker.model_runner
+    if (
+        runner.speculative_config is not None
+        or runner.speculator is not None
+        or runner.tree_shape is not None
+        or runner.num_speculative_steps != 0
+        or not hasattr(runner, "tree_runtime_counters")
+    ):
+        raise ValueError("Target-only status requires a non-speculative V2 worker")
+    handler = runner.draft_tokens_handler
+
+    def counts():
+        return dict(
+            worker_resident_slots=len(runner.req_states.req_id_to_index),
+            pending_count_copies=len(getattr(handler, "_pending_counts", {})),
+            pending_draft_tokens=len(handler._draft_tokens_by_req),
+            active_proposal=False,
+            unconsumed_proposal=False,
+            active_target_execution=runner.execute_model_state is not None,
+        )
+
+    before = counts()
+    if runner.tree_runtime_counters is None:
+        if any(before.values()):
+            raise RuntimeError("Enable target-only counters while native state is idle, before warmup")
+        runner.tree_runtime_counters = TreeRuntimeCounters()
+    if synchronize:
+        if any(before.values()):
+            raise RuntimeError("Native requests must retire before target-only device drain")
+        # The actual worker owns the device and asynchronous tail.
+        import torch
+
+        torch.npu.synchronize(worker.device)
+    after = counts()
+    if synchronize and any(after.values()):
+        raise RuntimeError("Native state changed across the target-only idle device drain")
+    return dict(
+        rank=worker.rank,
+        device=str(worker.device),
+        execution_mode="target-only",
+        speculative_enabled=False,
+        amtb="OFF",
+        profile=None,
+        calibration_identity=None,
+        calibration_identity_error=None,
+        physical_capacity=None,
+        native_state_slots=None,
+        H=None,
+        pool=None,
+        child_topk=None,
+        eager=bool(runner.model_config.enforce_eager),
+        target_graphs=len(runner.cudagraph_manager.graphs),
+        tree_graphs=0,
+        failed=False,
+        synchronize_calls=int(synchronize),
+        native_idle_before_synchronize=not any(before.values()),
+        native_idle_after_synchronize=not any(after.values()),
+        counts=after,
+        counters=runner.tree_runtime_counters.snapshot(),
+        proposal_r_budget_histogram={},
+        prefill_proposal_r_budget_histogram={},
+        decode_proposal_r_budget_histogram={},
+        cohort_index=None,
+        continuous_lifecycle=None,
+        loaded_runner_source=runner.execute_model.__func__.__code__.co_filename,
+        loaded_sampler_source=runner.sample.__func__.__code__.co_filename,
+        loaded_handler_source=type(handler).discard.__code__.co_filename,
+    )
