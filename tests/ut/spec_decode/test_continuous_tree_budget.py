@@ -158,6 +158,7 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
             module.__version__ = "actual-version"
             modules[name] = module
         modules["torch"].npu = SimpleNamespace(get_device_name=lambda device: "Ascend910_9382")
+        modules["vllm"].__file__ = importlib.util.find_spec("vllm").origin
         for name in (
             "vllm.v1.core.sched.scheduler",
             "vllm.v1.core.kv_cache_manager",

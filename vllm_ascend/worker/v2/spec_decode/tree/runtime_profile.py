@@ -8,7 +8,6 @@ File and topology reads belong to deployment preparation, never a proposal.
 """
 
 import hashlib
-import importlib
 import json
 import os
 import platform
@@ -85,26 +84,39 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
     config = vllm_config
     tree = Path(__file__).resolve().parent
     ascend_root = tree.parents[3]
-    backend_files = (
-        tree / "adaptive_budget.py",
-        tree / "calibration_profile.py",
-        tree / "runtime_profile.py",
-        tree / "mega_tree_builder.py",
-        tree / "speculator.py",
-        tree / "draft_tokens.py",
-        ascend_root / "core/amtb_reservation.py",
-        ascend_root / "core/tree_scheduler.py",
-        ascend_root / "core/tree_prefill.py",
-        ascend_root / "worker/v2/model_runner.py",
-        ascend_root / "ops/triton/spec_decode/tree/adaptive_tree.py",
-        ascend_root / "attention/attention_v1.py",
+    # These are the actual Python packages selected by the worker. Reading
+    # source bytes avoids importing scheduler/allocator owners into a worker
+    # merely to discover their implementation identity.
+    backend_files = tuple(sorted(tree.glob("*.py"))) + tuple(
+        ascend_root / path
+        for path in (
+            "core/amtb_reservation.py",
+            "core/tree_scheduler.py",
+            "core/tree_prefill.py",
+            "worker/v2/model_runner.py",
+            "worker/v2/states.py",
+            "worker/v2/attn_utils.py",
+            "worker/v2/spec_decode/dflash/speculator.py",
+            "patch/platform/patch_mamba_manager.py",
+            "ops/triton/spec_decode/tree/adaptive_tree.py",
+            "ops/triton/spec_decode/fused_spec_prep.py",
+            "ops/gdn.py",
+            "ops/gdn_attn_builder.py",
+            "ops/gdn_tree_triton.py",
+            "attention/attention_v1.py",
+        )
     )
-    core_modules = (
-        "vllm.v1.core.sched.scheduler",
-        "vllm.v1.core.kv_cache_manager",
-        "vllm.v1.core.single_type_kv_cache_manager",
-        "vllm.v1.core.kv_cache_coordinator",
-        "vllm.v1.worker.gpu.model_runner",
+    core_root = Path(vllm.__file__).resolve().parent
+    core_files = tuple(
+        core_root / path
+        for path in (
+            "v1/core/sched/scheduler.py",
+            "v1/core/kv_cache_manager.py",
+            "v1/core/single_type_kv_cache_manager.py",
+            "v1/core/kv_cache_coordinator.py",
+            "v1/worker/gpu/model_runner.py",
+            "v1/worker/gpu/spec_decode/utils.py",
+        )
     )
     try:
         topology = subprocess.run(
@@ -132,7 +144,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "triton": str(triton.__version__),
             "vllm": str(vllm.__version__),
             "cann": _cann_version(),
-            "native_execution_sha256": source_digest(importlib.import_module(name).__file__ for name in core_modules),
+            "native_execution_sha256": source_digest(core_files),
         },
         "resource_limits": {
             "max_tree_budget": tree_config.amtb_max_budget or tree_config.budget,
