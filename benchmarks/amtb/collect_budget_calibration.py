@@ -436,7 +436,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--run", action="store_true", help="Explicitly load models on the caller's assigned TP2 pair")
     parser.add_argument("--max-seconds", type=float, default=3600)
-    parser.add_argument("--max-model-loads", type=int, default=4)
+    parser.add_argument("--max-model-loads", type=int, default=5)
     parser.add_argument("--max-services", type=int, default=32)
     parser.add_argument("--relative-tolerance", type=float, default=0.02)
     print(json.dumps(collect(parser.parse_args()), indent=2, sort_keys=True))

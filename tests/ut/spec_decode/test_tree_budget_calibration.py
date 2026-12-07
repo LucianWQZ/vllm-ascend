@@ -63,19 +63,30 @@ class TestTreeBudgetCalibration(unittest.TestCase):
         bands, rows = fixtures()
         return C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15, **kwargs)
 
-    def test_backend_stops_at_n_and_does_not_infer_dynamic24(self):
+    def test_backend_stops_at_n_and_preserves_capacity_specific_plans(self):
         caps = C.megatree_capabilities(48)
-        self.assertEqual(caps.budgets, (15, 32, 48))
+        self.assertEqual(caps.budgets, (15, 24, 32, 48))
         plan = caps.plan(15)
         self.assertEqual(
             (plan.build_budget, plan.verify_budget, plan.storage_capacity, plan.state_slots), (15, 15, 48, 49)
         )
         self.assertEqual(C.megatree_capabilities(24).budgets, (24,))
-        for invalid in (24, 0, True):
+        self.assertEqual(C.megatree_capabilities(32).budgets, (15, 32))
+        with self.assertRaises(ValueError):
+            C.megatree_capabilities(32).plan(24)
+        self.assertEqual(caps.plan(24).build_budget, 24)
+        for invalid in (16, 0, True):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 caps.plan(invalid)
         with self.assertRaises(ValueError):
             C.megatree_capabilities(64)
+        bands, rows = fixtures()
+        rows = [replace(row, budget=24, actual_budget=24) if row.budget == 32 else row for row in rows]
+        capped = identity()
+        capped["resource_limits"]["max_tree_budget"] = 24
+        profile, _ = C.calibrate_profile(capped, caps, bands, rows, fallback_budget=15)
+        self.assertEqual(profile.choose(4, False, 512, (15, 24, 32, 48)), 24)
+        self.assertEqual(profile.choose(4, True, 512, (15, 24)), 15)
 
     def test_online_lookup_resource_filter_and_no_json_or_device_reads(self):
         profile, _ = self.profile()
@@ -94,8 +105,7 @@ class TestTreeBudgetCalibration(unittest.TestCase):
         for args in ((True, False, 512), (9, False, 512), (1, 0, 512), (1, False, 2049)):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 profile.choose(*args)
-        with self.assertRaises(ValueError):
-            profile.choose(4, False, 512, (24,))
+        self.assertIsNone(profile.choose(4, False, 512, (24,)))  # Legal but unmeasured, so never selected.
 
     def test_profile_reuse_and_stable_identity_invalidation(self):
         profile, _ = self.profile()
@@ -205,17 +215,17 @@ class TestCalibrationCollector(unittest.TestCase):
                 plan=filename,
                 output=root / "not-created",
                 run=False,
-                max_model_loads=4,
+                max_model_loads=5,
                 max_seconds=5,
-                max_services=8,
+                max_services=10,
                 relative_tolerance=0.02,
             )
             with patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model load")):
                 result = self.collector.collect(args)
                 self.assertFalse(result["model_loaded"])
-                self.assertEqual(result["model_loads"], 4)
+                self.assertEqual(result["model_loads"], 5)
                 self.assertFalse(args.output.exists())
-                args.max_model_loads = 3
+                args.max_model_loads = 4
                 with self.assertRaisesRegex(ValueError, "model-load bound"):
                     self.collector.collect(args)
 

@@ -8,15 +8,17 @@ The current capability provider describes the DFlash2 MegaTree Best-first
 builder with H15, candidate pool64, common child Top64 and at most eight proposal
 requests. Budgets count non-root nodes. The builder stops at the selected
 budget: construction budget B equals verification budget N. Storage capacity C
-is separate and reserves C+1 root-inclusive state slots. C48 supports N15/32/48;
-the native C24/N24 path does not establish dynamic N24 support inside C48.
+is separate and reserves C+1 root-inclusive state slots. The continuous C48
+adapter declares N15/24/32/48 as mechanical candidates. C32 retains only N15/32;
+the native C24 layout only permits N24. Capability declaration is not device
+qualification: each dynamic candidate needs actual consumption/state checks.
 
 ## Bounded collection
 
 `collect_budget_calibration.py` reuses `run_continuous.py`: one persistent
 instance per fixed candidate, isolated warmup, then the configured complete
 services. It first measures native OFF48 as the strict output reference. This
-collector currently covers the C48/15-32-48 configuration; it does not silently
+collector currently covers the C48/15-24-32-48 configuration; it does not silently
 replace another customer's native default with48.
 
 Prepare CSV inputs with the existing generator and a new seed. The resulting
@@ -38,7 +40,7 @@ to that file; replace the model paths with the installed, validated pair.
   "draft": "/path/to/Qwen3.8-27B-DFlash2",
   "context": 2048,
   "max_num_seqs": 8,
-  "budgets": [15, 32, 48],
+  "budgets": [15, 24, 32, 48],
   "fallback_budget": 15,
   "warmup_requests": 8,
   "repeats": 1,
@@ -58,7 +60,7 @@ collects serially on that pair.
 ```bash
 python benchmarks/amtb/collect_budget_calibration.py \
   --plan calibration-plan.json --output calibration-output \
-  --max-seconds 3600 --max-model-loads 4 --max-services 32
+  --max-seconds 3600 --max-model-loads 5 --max-services 32
 ```
 
 The elapsed deadline, model-load limit and service-call limit include the

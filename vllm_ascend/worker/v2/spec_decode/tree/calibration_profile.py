@@ -94,12 +94,18 @@ class BackendCapabilities:
 def megatree_capabilities(storage_capacity: int) -> BackendCapabilities:
     """Mirror the actual adaptive_tree input guard, not device qualification.
 
-    In particular, native fixed24 does not establish dynamic24 inside C48.
+    The continuous C48 adapter explicitly permits N24. C32 retains its separate
+    15/32 layout, while native C24 only permits its fixed N24 path.
     A new backend must provide its own capabilities and device evidence.
     """
     if type(storage_capacity) is not int or storage_capacity not in (15, 24, 32, 48):
         raise ValueError("Unsupported MegaTree storage capacity")
-    budgets = (24,) if storage_capacity == 24 else tuple(n for n in (15, 32, 48) if n <= storage_capacity)
+    budgets = {
+        15: (15,),
+        24: (24,),
+        32: (15, 32),
+        48: (15, 24, 32, 48),
+    }[storage_capacity]
     return BackendCapabilities("dflash2-megatree-top64-v1", budgets, storage_capacity, 15, 64, 64, 8)
 
 
