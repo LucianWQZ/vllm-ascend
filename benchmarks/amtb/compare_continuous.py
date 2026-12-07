@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""CPU-only, complete-service OFF/ON comparison; preserve every source raw file.
+
+Pair --reference and --candidate paths by position, then by band/repeat. Technical
+repeats do not establish independent samples. No confidence interval is inferred.
+"""
+
+import argparse
+import json
+import math
+import statistics
+from pathlib import Path
+
+import collect_budget_calibration as calibration
+import run_columnmap as common
+import run_continuous as continuous
+
+require = calibration.require
+
+
+def frozen(path, digest, input_root):
+    path = Path(input_root) / Path(path).name if input_root else Path(path)
+    require(path.is_file(), f"Frozen input missing: {path}; use --input-root after relocation")
+    require(digest is None or common.digest(path) == digest, f"Frozen input hash changed: {path}")
+    return common.read(path)
+
+
+def distribution(values):
+    values = sorted(values)
+    require(values and all(math.isfinite(v) and v >= 0 for v in values), "Invalid client clocks")
+    return dict(
+        n=len(values),
+        mean=statistics.mean(values),
+        median=statistics.median(values),
+        p95_nearest_rank=values[math.ceil(0.95 * len(values)) - 1],
+        maximum=values[-1],
+    )
+
+
+def service_result(service, rows, eos, reference, capacity, adaptive):
+    count = len(service["requests"])
+    require(count > 0 and service["submitted"] == count, "Accepted/completed request count changed")
+    require(service["not_submitted_groups"] == [r["group"] for r in rows[count:]], "Unsubmitted population changed")
+    signatures, passed = calibration.output_signature(service, rows[: service["submitted"]], eos)
+    require(passed, "Full IDs/EOS/CSV qualification failed")
+    continuous.qualify_service(service, rows, eos, reference)  # Recompute token totals, never trust saved summaries.
+    require(calibration.native_drained(service), "Native TP drain failed")
+    before, after = service["runtime_before_by_TP"], service["retirement"]["both_TP_drain"]
+    deltas = common.counter_delta(before, after)
+    require(deltas == service["counter_deltas_by_TP"], "Saved/recomputed TP counters disagree")
+    before, after = sorted(before, key=lambda r: r["rank"]), sorted(after, key=lambda r: r["rank"])
+    phases = {}
+    for key in ("prefill_proposal_r_budget_histogram", "decode_proposal_r_budget_histogram"):
+        histograms = [calibration.hist_delta(a, b, key) for a, b in zip(before, after)]
+        require(histograms[0] == histograms[1], "TP proposal observations disagree")
+        phases[key] = histograms[0]
+    consumed = {}
+    if adaptive:
+        histograms = [
+            calibration.hist_delta(a["continuous_lifecycle"], b["continuous_lifecycle"], "target_budget_histogram")
+            for a, b in zip(before, after)
+        ]
+        require(histograms[0] == histograms[1], "TP consumed-budget observations disagree")
+        consumed = histograms[0]
+    counters = deltas[0]["delta"]  # Both TP observations agree; never add them.
+    require(counters["prefill_forwards"] == count, "One complete isolated prefill per request required")
+    input_tokens = sum(len(s[0]) for s in signatures.values())
+    query = input_tokens + (capacity + 1) * (counters["target_request_rows"] - count)
+    if adaptive:
+        require(sum(consumed.values()) == counters["target_request_rows"], "Consumed R/N count mismatch")
+        query = input_tokens + sum((int(k.split("/")[1]) + 1) * v for k, v in consumed.items()) - count
+    require(query == counters["logical_query_rows"], "Actual consumed N/query conservation failed")
+    hot, delivered = service["complete_hot_wall_s"], service["client_all_delivered_s"]
+    require(
+        math.isfinite(hot) and 0 < delivered <= hot and 0 <= service["retirement"]["wall_s"] <= hot - delivered,
+        "Invalid complete hot/delivery/drain clock",
+    )
+    for record in service["requests"]:
+        require(
+            record["output"]["input_token_ids"]
+            and all(type(t) is int and t >= 0 for t in record["output"]["input_token_ids"])
+            and record["external_id"] == f"{service['label']}/{record['group']}",
+            "Nonempty complete input/output IDs required",
+        )
+        require(
+            0
+            <= record["scheduled_arrival_s"]
+            <= record["enqueue_s"]
+            <= record["first_chunk_s"]
+            <= record["finished_s"]
+            <= delivered,
+            "Client clock order changed",
+        )
+        for key, end, start in (
+            ("latency_s", "finished_s", "enqueue_s"),
+            ("arrival_latency_s", "finished_s", "scheduled_arrival_s"),
+            ("ingress_delay_s", "enqueue_s", "scheduled_arrival_s"),
+        ):
+            require(
+                math.isclose(record[key], record[end] - record[start], abs_tol=1e-8),
+                "Client latency does not match timestamps",
+            )
+    summary = continuous.summarize(service)
+    summary.update(
+        client_all_delivered_s=delivered,
+        retirement_wall_s=service["retirement"]["wall_s"],
+        input_tokens=input_tokens,
+        counters=counters,
+        consumed_r_n_histogram=consumed,
+        native_capacity=capacity,
+        query_padding_rows=counters["physical_query_rows"] - query,
+        client_latency={
+            key: distribution([r[key] for r in service["requests"]])
+            for key in ("latency_s", "arrival_latency_s", "ingress_delay_s")
+        },
+        **phases,
+    )
+    return summary, signatures
+
+
+def load_arm(path, mode, input_root, reference):
+    raw = common.read(path)
+    require(
+        raw["schema"] == "continuous-tree-raw-v2" and raw["args"]["amtb"] == mode,
+        "Expected public continuous OFF/ON raw",
+    )
+    require(raw.get("execution_mode", "tree") == "tree", "Target-only is a separate reference")
+    identity, args = calibration.actual_identity(raw), raw["args"]
+    limits = identity["resource_limits"]
+    require(
+        all(limits[key] == args[arg] for key, arg in (("max_model_len", "context"), ("max_num_seqs", "max_num_seqs"))),
+        "Actual context/maxseq differs from requested controls",
+    )
+    capacities = {r["physical_capacity"] for r in raw["loaded_worker_identity"]}
+    require(len(capacities) == 1, "TP physical capacities disagree")
+    capacity = capacities.pop()
+    require(capacity in (15, 24, 32, 48) and (mode != "ON" or capacity == 48), "Unsupported native capacity")
+    require(
+        all(r["native_state_slots"] == capacity + 1 for r in raw["loaded_worker_identity"]),
+        "Native state-slot geometry changed",
+    )
+    require(
+        capacity == args["native_budget"] and limits["max_tree_budget"] == (args.get("hard_budget_cap") or capacity),
+        "Actual physical capacity/hard cap differs from controls",
+    )
+    eos = set(raw["eos_identity"]["effective_ids"])
+    require(eos and all(type(t) is int and t >= 0 for t in eos), "Actual EOS identity required")
+    plans, services = {}, {}
+    for plan in raw["load_plan"]:
+        require(plan["label"] not in plans, "Duplicate external load band")
+        rows = frozen(plan["request_file"], plan["request_file_sha256"], input_root)
+        require(rows and len({r["group"] for r in rows}) == len(rows), "Unique frozen requests required")
+        arrivals = (
+            frozen(plan["arrival_file"], plan["arrival_file_sha256"], input_root) if plan["arrival_file"] else None
+        )
+        require(
+            arrivals is None
+            or len(arrivals) == len(rows)
+            and arrivals == [dict(group=r["group"], at_s=t) for r, t in zip(rows, plan["arrivals"])],
+            "Frozen external arrival program changed",
+        )
+        plans[plan["label"]] = (plan, rows)
+    warm_rows = (
+        frozen(args["warmup_file"], None, input_root) if args.get("warmup_file") else next(iter(plans.values()))[1]
+    )
+    warm = raw["warmup_services"]
+    require(len(warm) == 1, "One complete warmup required")
+    warm_summary, warm_signature = service_result(
+        warm[0], warm_rows[: args["warmup_requests"]], eos, reference, capacity, mode == "ON"
+    )
+    for service in raw["services"]:
+        key = service["band"], service["repeat"]
+        require(key not in services, "Duplicate band/repeat service")
+        plan, rows = plans[key[0]]
+        require(service["request_file_sha256"] == plan["request_file_sha256"], "Service population hash changed")
+        require(service["mode"] == ("open" if plan["arrivals"] is not None else "closed"), "Arrival mode changed")
+        require(
+            all(
+                r["calibration_identity"] == identity
+                for r in service["runtime_before_by_TP"] + service["retirement"]["both_TP_drain"]
+            ),
+            "Service runtime identity changed",
+        )
+        for record, index in zip(service["requests"], range(len(rows))):
+            if plan["arrivals"] is not None:
+                require(record["scheduled_arrival_s"] == plan["arrivals"][index], "External arrival time changed")
+        summary, signatures = service_result(service, rows, eos, reference, capacity, mode == "ON")
+        require(
+            all(1 <= int(r) <= args["max_num_seqs"] for r in summary["counters"]["target_r_histogram"]),
+            "Actual Target R exceeds deployment capacity",
+        )
+        require(
+            all(0 <= int(k.split("/")[1]) <= limits["max_tree_budget"] for k in summary["consumed_r_n_histogram"]),
+            "Consumed N exceeds the actual hard cap",
+        )
+        services[key] = service, summary, signatures
+    require(
+        set(services) == {(band, repeat) for band in plans for repeat in range(args["repeats"])},
+        "Incomplete measured service matrix",
+    )
+    controls = {
+        key: args.get(key) for key in ("max_num_seqs", "context", "amtb_profile", "warmup_requests", "injection_window")
+    }
+    controls["gpu_memory_utilization"] = args.get("gpu_memory_utilization", 0.85)
+    return dict(
+        path=str(path),
+        sha256=common.digest(path),
+        identity=identity,
+        controls=controls,
+        plans=plans,
+        services=services,
+        eos=raw["eos_identity"],
+        warmup=warm_summary,
+        warm_signature=warm_signature,
+        cold_load_and_ready_s=raw["cold_load_and_ready_s"],
+        native_capacity=capacity,
+        sources=raw["loaded_source_identity"],
+        action_configuration={k: args.get(k) for k in ("fixed_budget", "calibration_profile", "hard_budget_cap")},
+    )
+
+
+def totals(summaries):
+    result = {key: sum(s[key] for s in summaries) for key in ("request_count", "output_tokens", "complete_hot_wall_s")}
+    result["token_per_s"] = result["output_tokens"] / result["complete_hot_wall_s"]
+    return result
+
+
+def effect(reference, candidate):
+    return dict(
+        hot_wall_reduction_fraction=1 - candidate["complete_hot_wall_s"] / reference["complete_hot_wall_s"],
+        token_per_s_gain_fraction=candidate["token_per_s"] / reference["token_per_s"] - 1,
+    )
+
+
+def compare(reference_paths, candidate_paths, input_root=None):
+    require(len(reference_paths) == len(candidate_paths) > 0, "Pair raw paths by position")
+    report, known_outputs, contract, seen = dict(pairs=[], raw_pairs=[], bands={}), {}, None, set()
+    for reference_path, candidate_path in zip(reference_paths, candidate_paths):
+        left, right = [
+            load_arm(p, mode, input_root, known_outputs)
+            for p, mode in ((reference_path, "OFF"), (candidate_path, "ON"))
+        ]
+        for arm in (left, right):
+            require(arm["sha256"] not in seen, "A raw file was supplied twice; do not duplicate observations")
+            seen.add(arm["sha256"])
+            identity = arm["identity"]
+            same = {k: v for k, v in identity.items() if k != "resource_limits"}
+            resources = {
+                k: v for k, v in identity["resource_limits"].items() if k not in ("num_blocks", "max_tree_budget")
+            }
+            sources = {k: v for k, v in arm["sources"].items() if k != "files"}
+            sources["sha256"] = sorted(r["sha256"] for r in arm["sources"]["files"])
+            actual = same, resources, arm["controls"], arm["eos"], sources
+            require(contract is None or contract == actual, "Source/runtime/EOS/external resource contract changed")
+            contract = actual
+        require(left["warm_signature"] == right["warm_signature"], "Warmup inputs/outputs changed")
+        require(left["services"].keys() == right["services"].keys(), "Measured service pairing changed")
+        report["raw_pairs"].append(
+            {
+                name: {
+                    k: arm[k]
+                    for k in (
+                        "path",
+                        "sha256",
+                        "identity",
+                        "controls",
+                        "native_capacity",
+                        "action_configuration",
+                        "warmup",
+                        "cold_load_and_ready_s",
+                    )
+                }
+                for name, arm in (("reference", left), ("candidate", right))
+            }
+        )
+        report["raw_pairs"][-1]["resource_differences"] = {
+            k: [left["identity"]["resource_limits"][k], right["identity"]["resource_limits"][k]]
+            for k in ("num_blocks", "max_tree_budget")
+            if left["identity"]["resource_limits"].get(k) != right["identity"]["resource_limits"].get(k)
+        }
+        for key, (ls, lm, li) in left["services"].items():
+            rs, rm, ri = right["services"][key]
+            lp, rp = left["plans"][key[0]][0], right["plans"][key[0]][0]
+            require(ls["label"] == rs["label"], "Explicit service labels differ")
+            require(
+                all(lp[k] == rp[k] for k in ("request_file_sha256", "arrival_file_sha256", "arrivals", "concurrency")),
+                "Offered requests/arrival program/concurrency changed",
+            )
+            window = ls.get("injection_window") is not None or rs.get("injection_window") is not None
+            equal = li == ri
+            require(window or equal, "Finite-population inputs/outputs differ; no equal-work benefit")
+            pair = dict(
+                raw_pair=len(report["raw_pairs"]) - 1,
+                band=key[0],
+                repeat=key[1],
+                reference=lm,
+                candidate=rm,
+                population_sha256=lp["request_file_sha256"],
+                population_seeds=sorted({r["seed"] for r in left["plans"][key[0]][1] if "seed" in r}, key=str),
+                accepted_groups={
+                    arm: [r["group"] for r in s["requests"]] for arm, s in (("reference", ls), ("candidate", rs))
+                },
+                equal_accepted_work=equal,
+                primary_eligible=not window and equal,
+                effect=None,
+                interpretation="window: accepted populations may differ; excluded from primary totals"
+                if window
+                else "complete equal external work; descriptive service pair",
+            )
+            if pair["primary_eligible"]:
+                pair["effect"] = effect(lm, rm)
+            report["pairs"].append(pair)
+    for band in sorted({p["band"] for p in report["pairs"]}):
+        pairs = [p for p in report["pairs"] if p["band"] == band and p["primary_eligible"]]
+        if pairs:
+            left, right = [totals([p[arm] for p in pairs]) for arm in ("reference", "candidate")]
+            report["bands"][band] = dict(
+                paired_services=len(pairs),
+                n_distinct_populations=len({p["population_sha256"] for p in pairs}),
+                reference=left,
+                candidate=right,
+                effect=effect(left, right),
+            )
+    pairs = [p for p in report["pairs"] if p["primary_eligible"]]
+    report["primary_totals"] = None
+    if pairs:
+        left, right = [totals([p[arm] for p in pairs]) for arm in ("reference", "candidate")]
+        report["primary_totals"] = dict(reference=left, candidate=right, effect=effect(left, right))
+    report.update(
+        schema="continuous-tree-comparison-v1",
+        independent_n=None,
+        confidence_interval=None,
+        n_definition="Distinct frozen input hashes per band; technical repeats do not establish independent clusters.",
+        memory_utilization_basis="Recorded args or pinned constant0.85; legacy raw has no independent observation.",
+        limitations="Measured services in primary totals. No ITL, state release, calibration completeness "
+        "or deployment qualification inferred. Warmup file content has no recorded hash in legacy raw.",
+    )
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reference", type=Path, nargs="+", required=True)
+    parser.add_argument("--candidate", type=Path, nargs="+", required=True)
+    parser.add_argument("--input-root", type=Path, help="Relocate recorded input basenames; verify frozen hashes")
+    parser.add_argument("--output", type=Path, required=True, help="New JSON summary; never overwrite raw or a summary")
+    args = parser.parse_args(argv)
+    require(not args.output.exists(), "Fresh summary path required")
+    report = compare(args.reference, args.candidate, args.input_root)
+    with args.output.open("x") as stream:
+        json.dump(report, stream, indent=2, sort_keys=True, allow_nan=False)
+        stream.write("\n")
+
+
+if __name__ == "__main__":
+    main()

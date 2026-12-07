@@ -125,3 +125,25 @@ services with identical source, input/arrivals, capacity, mode and timing; retai
 failures and check full IDs/EOS. Report complete-service throughput/latency and
 best-static comparisons separately. Independent services, real profile
 reuse/invalidation and performance evidence remain required before merge readiness.
+
+## Recompute an offline comparison
+
+```bash
+python benchmarks/amtb/compare_continuous.py \
+  --reference continuous-off/raw_results.json \
+  --candidate continuous-on/raw_results.json --output comparison.json
+```
+
+Both path arguments accept ordered lists: pair files by position, then match their
+explicit service labels, bands, repeats, frozen request hashes and arrival programs.
+After relocating data, `--input-root DIR` resolves recorded input basenames and
+checks their hashes. Raw files remain unchanged; the summary path must be new.
+The CPU reader rechecks full IDs/text, EOS, CSV, both TP counters and native drain,
+then reports complete hot wall/TPS, actual R/N/query/padding and client latency.
+Cold/warm costs are separate; injection-window services are descriptive and excluded
+from primary equal-work totals. Distinct populations and technical repeats are
+reported separately, without assuming statistical independence or inventing an ITL.
+Native C and actual pool blocks may differ and are shown explicitly; external
+maxseq/context and resource controls must match. The pinned runner fixes memory
+utilization to 0.85; legacy raw does not independently record that value. This
+comparison exception for pool size does not relax calibration-profile identity.
