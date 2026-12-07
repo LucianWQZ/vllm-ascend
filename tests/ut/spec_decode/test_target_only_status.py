@@ -65,6 +65,41 @@ class TestTargetOnlyStatus(unittest.TestCase):
     def worker(self):
         return SimpleNamespace(model_runner=runner_fixture(), rank=1, device="npu:1")
 
+    def test_actual_resource_capacity_uses_initialized_pool_and_allocated_shape(self):
+        worker = self.worker()
+        runner = worker.model_runner
+        runner.kv_cache_config = SimpleNamespace(num_blocks=2176)
+        runner.req_states.all_token_ids = SimpleNamespace(gpu=SimpleNamespace(shape=(8, 2048)))
+        # Deliberately different requested controls cannot substitute for allocation.
+        runner.cache_config = SimpleNamespace(num_gpu_blocks_override=9999, num_gpu_blocks=9999)
+        runner.model_config.max_model_len = runner.max_model_len = 8192
+        runner.scheduler_config = SimpleNamespace(max_num_seqs=64)
+        runner.max_num_reqs = 64
+        status = STATUS.target_only_status(worker)
+        self.assertEqual(status["resource_limits"], dict(num_blocks=2176, max_num_seqs=8, max_model_len=2048))
+        self.assertIsNone(status["calibration_identity"])
+        self.assertFalse(status["speculative_enabled"])
+
+    def test_missing_or_invalid_observations_remain_unknown(self):
+        worker = self.worker()
+        runner = worker.model_runner
+        runner.cache_config = SimpleNamespace(num_gpu_blocks_override=2176)
+        runner.max_num_reqs, runner.max_model_len = 8, 2048
+        self.assertEqual(
+            STATUS.target_only_status(worker)["resource_limits"],
+            dict(num_blocks=None, max_num_seqs=None, max_model_len=None),
+        )
+        for blocks, shape, expected in (
+            (True, (8, 2048), dict(num_blocks=None, max_num_seqs=8, max_model_len=2048)),
+            (2176.0, (8,), dict(num_blocks=None, max_num_seqs=None, max_model_len=None)),
+            (-1, (False, -1), dict(num_blocks=None, max_num_seqs=None, max_model_len=None)),
+            (2176, None, dict(num_blocks=2176, max_num_seqs=None, max_model_len=None)),
+        ):
+            runner.kv_cache_config = SimpleNamespace(num_blocks=blocks)
+            runner.req_states.all_token_ids = SimpleNamespace(gpu=SimpleNamespace(shape=shape))
+            with self.subTest(blocks=blocks, shape=shape):
+                self.assertEqual(STATUS.target_only_status(worker)["resource_limits"], expected)
+
     def test_real_sampler_counts_ar_without_calibration_or_draft_identity(self):
         worker = self.worker()
         first = STATUS.target_only_status(worker)

@@ -165,10 +165,22 @@ def target_only_status(worker, *, synchronize: bool = False) -> dict:
     after = counts()
     if synchronize and any(after.values()):
         raise RuntimeError("Native state changed across the target-only idle device drain")
+    # Read the initialized pool and allocated history shape, never requested
+    # model/scheduler limits or num_gpu_blocks_override. Shape is host metadata.
+    history = getattr(getattr(runner.req_states, "all_token_ids", None), "gpu", None)
+    shape = getattr(history, "shape", ()) or ()
+    resources = dict(
+        num_blocks=getattr(getattr(runner, "kv_cache_config", None), "num_blocks", None),
+        max_num_seqs=shape[0] if len(shape) == 2 else None,
+        max_model_len=shape[1] if len(shape) == 2 else None,
+    )
+    resources = {key: value if type(value) is int and value > 0 else None for key, value in resources.items()}
     return dict(
         rank=worker.rank,
         device=str(worker.device),
         execution_mode="target-only",
+        resource_limits=resources,
+        resource_limits_basis="Initialized KV pool and allocated request-history shape; not requested overrides",
         speculative_enabled=False,
         amtb="OFF",
         profile=None,
