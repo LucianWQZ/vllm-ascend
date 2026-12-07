@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Host-only budget and publication state for an explicitly finite cohort.
+"""Host-only budget and publication state for finite and continuous service.
 
 This is the V36 finite-eight state machine expressed at native call sites.
 The signal describes this proposal, after the current Target forward. It does
@@ -187,8 +187,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
     A request keeps its published tree length until its next actual proposal;
     another request's prefill cannot change that length. Request slots may be
     reused only after native worker removal, with a fresh local generation.
-    The first implementation uses a fixed qualified budget. Load-dependent
-    selection is added separately from lifecycle qualification.
+    Deployment profiles select legal actions; fixed actions support diagnosis.
     """
 
     def __init__(self, fixed_budget: int = NARROW_BUDGET, max_requests: int = COHORT_SIZE, *, capabilities=None):
@@ -230,6 +229,23 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self.consumption_transitions = deque(maxlen=64)
         self.proposal_transition_count = self.consumption_transition_count = self.target_steps = 0
         self._last_proposal_shape = self._last_consumption_shape = None
+
+    def on_requests_finished(self, finished_req_ids: set[str]) -> None:
+        """Retire host ownership at the native completion callback.
+
+        The runtime removes native slots after this callback. Slot generation
+        counters survive so a later owner always receives a fresh generation.
+        """
+        self._require(not self.failed, "AMTB failed; restart the worker before reuse")
+        self._require(self.active is None and self.completed is None, "Retirement during an unfinished proposal")
+        changed = any(req in self._live_slots for req in finished_req_ids)
+        for req in finished_req_ids:
+            self._live_slots.pop(req, None)
+            self._request_generations.pop(req, None)
+            self._publications.pop(req, None)
+            self._live_peaks.pop(req, None)
+        if changed:
+            self._upshift_signature, self._upshift_matches = None, 0
 
     def begin(self, batch, residents: Mapping[str, int], pending_ids: set[str], cached_ids: set[str]) -> BudgetDecision:
         self._require(not self.failed, "AMTB failed; restart the worker before reuse")

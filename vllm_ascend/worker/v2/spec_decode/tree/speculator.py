@@ -33,6 +33,11 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
 
     _speculator_name = "DFlash2Tree"
 
+    def on_requests_finished(self, finished_req_ids: set[str]) -> None:
+        super().on_requests_finished(finished_req_ids)
+        if isinstance(self.adaptive_budget, ContinuousTreeBudget):
+            self.adaptive_budget.on_requests_finished(finished_req_ids)
+
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         super().__init__(vllm_config, device)
         if self.use_local_argmax_reduction:

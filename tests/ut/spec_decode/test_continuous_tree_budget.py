@@ -59,6 +59,48 @@ class TestContinuousTreeBudget(unittest.TestCase):
         current.seq_lens_np = [64]
         return controller, current, residents
 
+    def test_native_finish_retires_ownership_before_next_proposal(self):
+        controller = budget.ContinuousTreeBudget(32)
+        controller.configure_capacity(2176)
+        residents = {"reused-id": 0}
+        self.publish(controller, previous.batch(residents, prefill=True), residents)
+        self.publish(controller, previous.batch(residents), residents, residents)
+        self.assertEqual(controller._live_peaks, {"reused-id": 32})
+        controller.on_requests_finished({"reused-id"})
+        for mapping in (
+            controller._live_slots,
+            controller._request_generations,
+            controller._publications,
+            controller._live_peaks,
+        ):
+            self.assertEqual(mapping, {})
+        self.assertEqual(controller._slot_generations, {0: 1})
+        self.publish(controller, previous.batch(residents, prefill=True), residents)
+        self.assertEqual(controller._request_generations, {"reused-id": (0, 2)})
+        self.assertEqual(controller._live_peaks, {"reused-id": 15})
+
+    def test_native_finish_preserves_other_resident_and_rejects_old_tree(self):
+        controller = budget.ContinuousTreeBudget()
+        self.publish(controller, previous.batch({"a": 0}, prefill=True), {"a": 0})
+        self.publish(controller, previous.batch({"b": 1}, prefill=True), {"a": 0, "b": 1}, {"a"})
+        old = previous.batch({"a": 0})
+        old.num_draft_tokens_per_req = [15]
+        controller.on_requests_finished({"a", "unknown"})
+        self.assertEqual(controller._live_slots, {"b": 1})
+        self.assertEqual(set(controller._publications), {"b"})
+        with self.assertRaisesRegex(RuntimeError, "unknown tree"):
+            controller.observe_consumed(old)
+
+    def test_native_finish_during_build_fails_before_forgetting_owner(self):
+        controller = budget.ContinuousTreeBudget()
+        residents = {"a": 0}
+        self.publish(controller, previous.batch(residents, prefill=True), residents)
+        controller.begin(previous.batch(residents), residents, set(), {"a"})
+        with self.assertRaisesRegex(RuntimeError, "unfinished proposal"):
+            controller.on_requests_finished({"a"})
+        self.assertEqual(controller._live_slots, residents)
+        self.assertTrue(controller.failed)
+
     def test_actual_waiting_and_unknown_use_fallback_without_releasing_peaks(self):
         for waiting in (0, 1, 7, None, "missing"):
             with self.subTest(waiting=waiting):
