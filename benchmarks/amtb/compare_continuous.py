@@ -29,7 +29,9 @@ def frozen(path, digest, input_root):
 
 def distribution(values):
     values = sorted(values)
-    require(values and all(math.isfinite(v) and v >= 0 for v in values), "Invalid client clocks")
+    require(all(math.isfinite(v) and v >= 0 for v in values), "Invalid client clocks")
+    if not values:
+        return dict(n=0, mean=None, median=None, p95_nearest_rank=None, maximum=None)
     return dict(
         n=len(values),
         mean=statistics.mean(values),
@@ -39,13 +41,92 @@ def distribution(values):
     )
 
 
-def service_result(service, rows, eos, reference, capacity, adaptive):
+def validate_window(service, rows, arrivals, duration):
+    """Recheck the host cutoff, accepted population and complete drain clock."""
+    window = service["injection_window"]
+    required = {
+        "duration_s",
+        "ended",
+        "cutoff_observed_s",
+        "cutoff_observation_delay_s",
+        "accepted_requests",
+        "completed_requests",
+        "client_outstanding_ids",
+        "not_injected_groups",
+        "due_not_injected_groups",
+        "future_arrival_groups",
+        "source_exhausted",
+        "chunk_visible_returned_token_ids_including_terminal",
+        "accepted_set_complete_wall_s",
+        "post_window_complete_drain_s",
+    }
+    require(required <= window.keys(), "Incomplete injection-window accounting")
+    require(
+        type(duration) in (int, float)
+        and math.isfinite(duration)
+        and duration > 0
+        and window["duration_s"] == duration
+        and window["ended"] is True,
+        "Declared injection window changed",
+    )
+    records, hot = service["requests"], service["complete_hot_wall_s"]
+    require(
+        duration <= window["cutoff_observed_s"] <= hot
+        and math.isclose(window["cutoff_observation_delay_s"], window["cutoff_observed_s"] - duration, abs_tol=1e-8)
+        and math.isclose(window["accepted_set_complete_wall_s"], hot, abs_tol=1e-8)
+        and math.isclose(window["post_window_complete_drain_s"], hot - duration, abs_tol=1e-8),
+        "Injection-window cutoff/drain clock changed",
+    )
+    require(
+        all(
+            0 <= r["scheduled_arrival_s"] <= r["enqueue_started_s"] < duration
+            and r["enqueue_started_s"] <= r["enqueue_s"]
+            for r in records
+        ),
+        "Request was injected outside the declared window",
+    )
+    count = len(records)
+    pending = rows[count:]
+    due = [r["group"] for index, r in enumerate(pending, count) if arrivals is None or arrivals[index] < duration]
+    future = [
+        r["group"] for index, r in enumerate(pending, count) if arrivals is not None and arrivals[index] >= duration
+    ]
+    require(
+        window["accepted_requests"] == count
+        and window["completed_requests"] == sum(r["finished_s"] < duration for r in records)
+        and window["client_outstanding_ids"] == sorted(r["external_id"] for r in records if r["finished_s"] >= duration)
+        and window["not_injected_groups"] == [r["group"] for r in pending]
+        and window["due_not_injected_groups"] == due
+        and window["future_arrival_groups"] == future
+        and window["source_exhausted"] is (not pending),
+        "Injection-window accepted/outstanding/waiting population changed",
+    )
+    require(
+        window["chunk_visible_returned_token_ids_including_terminal"]
+        == sum(len(r.get("window_visible_token_ids", ())) for r in records)
+        and all(not r.get("window_visible_token_ids") or r["first_chunk_s"] < duration for r in records)
+        and all(
+            r.get("window_visible_token_ids", []) == r["output"]["outputs"][0]["output_token_ids"]
+            for r in records
+            if r["finished_s"] < duration
+        ),
+        "Injection-window chunk observations changed",
+    )
+
+
+def service_result(service, rows, eos, reference, capacity, adaptive, *, window_s=None, arrivals=None):
     count = len(service["requests"])
-    require(count > 0 and service["submitted"] == count, "Accepted/completed request count changed")
+    window = service.get("injection_window")
+    require((window is None) == (window_s is None), "Declared injection-window mode changed")
+    require(
+        (count > 0 or window is not None) and service["submitted"] == count, "Accepted/completed request count changed"
+    )
     require(service["not_submitted_groups"] == [r["group"] for r in rows[count:]], "Unsubmitted population changed")
     signatures, passed = calibration.output_signature(service, rows[: service["submitted"]], eos)
     require(passed, "Full IDs/EOS/CSV qualification failed")
     continuous.qualify_service(service, rows, eos, reference)  # Recompute token totals, never trust saved summaries.
+    if window is not None:
+        validate_window(service, rows, arrivals, window_s)
     require(calibration.native_drained(service), "Native TP drain failed")
     before, after = service["runtime_before_by_TP"], service["retirement"]["both_TP_drain"]
     deltas = common.counter_delta(before, after)
@@ -74,7 +155,10 @@ def service_result(service, rows, eos, reference, capacity, adaptive):
     require(query == counters["logical_query_rows"], "Actual consumed N/query conservation failed")
     hot, delivered = service["complete_hot_wall_s"], service["client_all_delivered_s"]
     require(
-        math.isfinite(hot) and 0 < delivered <= hot and 0 <= service["retirement"]["wall_s"] <= hot - delivered,
+        math.isfinite(hot)
+        and hot > 0
+        and (0 < delivered <= hot if count else delivered == 0)
+        and 0 <= service["retirement"]["wall_s"] <= hot - delivered,
         "Invalid complete hot/delivery/drain clock",
     )
     for record in service["requests"]:
@@ -191,7 +275,16 @@ def load_arm(path, mode, input_root, reference):
         for record, index in zip(service["requests"], range(len(rows))):
             if plan["arrivals"] is not None:
                 require(record["scheduled_arrival_s"] == plan["arrivals"][index], "External arrival time changed")
-        summary, signatures = service_result(service, rows, eos, reference, capacity, mode == "ON")
+        summary, signatures = service_result(
+            service,
+            rows,
+            eos,
+            reference,
+            capacity,
+            mode == "ON",
+            window_s=args.get("injection_window"),
+            arrivals=plan["arrivals"],
+        )
         require(
             all(1 <= int(r) <= args["max_num_seqs"] for r in summary["counters"]["target_r_histogram"]),
             "Actual Target R exceeds deployment capacity",

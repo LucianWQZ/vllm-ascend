@@ -147,6 +147,33 @@ def fixture(directory, adaptive, suffix=""):
     return path, raw
 
 
+def add_window(raw, duration=0.4):
+    raw["args"]["injection_window"] = duration
+    service = raw["services"][0]
+    records = service["requests"]
+    for record in records:
+        record["enqueue_started_s"] = record["enqueue_s"] - 0.01
+        record["window_visible_token_ids"] = (
+            record["output"]["outputs"][0]["output_token_ids"] if record["finished_s"] < duration else []
+        )
+    service["injection_window"] = dict(
+        duration_s=duration,
+        ended=True,
+        cutoff_observed_s=duration,
+        cutoff_observation_delay_s=0,
+        accepted_requests=len(records),
+        completed_requests=sum(r["finished_s"] < duration for r in records),
+        client_outstanding_ids=sorted(r["external_id"] for r in records if r["finished_s"] >= duration),
+        not_injected_groups=[],
+        due_not_injected_groups=[],
+        future_arrival_groups=[],
+        source_exhausted=True,
+        chunk_visible_returned_token_ids_including_terminal=sum(len(r["window_visible_token_ids"]) for r in records),
+        accepted_set_complete_wall_s=service["complete_hot_wall_s"],
+        post_window_complete_drain_s=service["complete_hot_wall_s"] - duration,
+    )
+
+
 class TestCompareContinuous(unittest.TestCase):
     def test_public_open_arrival_annotations_preserve_schedule_validation(self):
         with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
@@ -242,13 +269,76 @@ class TestCompareContinuous(unittest.TestCase):
                 with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                     C.compare([reference], [candidate])
 
+    def test_window_rejects_changed_cutoff_injection_backlog_and_drain(self):
+        with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
+            root = Path(directory)
+            paths = [fixture(root, adaptive) for adaptive in (False, True)]
+            for path, raw in paths:
+                add_window(raw)
+                path.write_text(json.dumps(raw))
+            C.compare([paths[0][0]], [paths[1][0]])
+            original = copy.deepcopy(paths[1][1])
+            for mutation in ("duration", "enqueue", "outstanding", "future", "drain", "missing"):
+                raw = copy.deepcopy(original)
+                window = raw["services"][0]["injection_window"]
+                if mutation == "duration":
+                    window["duration_s"] = 0.3
+                elif mutation == "enqueue":
+                    raw["services"][0]["requests"][0]["enqueue_started_s"] = 0.4
+                elif mutation == "outstanding":
+                    window["client_outstanding_ids"] = []
+                elif mutation == "future":
+                    window["future_arrival_groups"] = ["task"]
+                elif mutation == "drain":
+                    window["post_window_complete_drain_s"] = 9
+                else:
+                    del window["accepted_requests"]
+                paths[1][0].write_text(json.dumps(raw))
+                with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                    C.compare([paths[0][0]], [paths[1][0]])
+
+    def test_empty_open_window_preserves_future_work_and_zero_latency_population(self):
+        with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
+            root = Path(directory)
+            paths = [fixture(root, adaptive) for adaptive in (False, True)]
+            arrivals = root / "arrivals.json"
+            arrivals.write_text(json.dumps([dict(group="task", at_s=1.5)]))
+            for path, raw in paths:
+                raw["load_plan"][0].update(
+                    arrivals=[1.5], arrival_file=str(arrivals), arrival_file_sha256=C.common.digest(arrivals)
+                )
+                service = raw["services"][0]
+                service.update(
+                    mode="open",
+                    requests=[],
+                    submitted=0,
+                    not_submitted_groups=["task"],
+                    complete_hot_wall_s=1.2,
+                    client_all_delivered_s=0,
+                )
+                after = copy.deepcopy(service["runtime_before_by_TP"])
+                service["retirement"] = dict(wall_s=0.2, both_TP_drain=after)
+                service["counter_deltas_by_TP"] = C.common.counter_delta(service["runtime_before_by_TP"], after)
+                add_window(raw, 1.0)
+                service["injection_window"].update(
+                    not_injected_groups=["task"], future_arrival_groups=["task"], source_exhausted=False
+                )
+                path.write_text(json.dumps(raw))
+            report = C.compare([paths[0][0]], [paths[1][0]])
+            self.assertIsNone(report["primary_totals"])
+            pair = report["pairs"][0]
+            self.assertIsNone(pair["effect"])
+            self.assertEqual(pair["reference"]["request_count"], 0)
+            self.assertEqual(pair["reference"]["client_latency"]["latency_s"]["n"], 0)
+            self.assertIsNone(pair["reference"]["client_latency"]["latency_s"]["maximum"])
+            self.assertEqual(pair["reference"]["injection_window"]["future_arrival_groups"], ["task"])
+
     def test_window_services_are_descriptive_and_existing_output_is_preserved(self):
         with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
             root = Path(directory)
             paths = [fixture(root, adaptive) for adaptive in (False, True)]
             for path, raw in paths:
-                raw["args"]["injection_window"] = 0.4
-                raw["services"][0]["injection_window"] = dict(ended=True, duration_s=0.4)
+                add_window(raw)
                 path.write_text(json.dumps(raw))
             report = C.compare([paths[0][0]], [paths[1][0]])
             self.assertIsNone(report["primary_totals"])

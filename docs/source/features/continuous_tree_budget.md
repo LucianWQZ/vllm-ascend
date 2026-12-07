@@ -139,6 +139,17 @@ The m4 plans use four request slots with the same backend/context, a separate
 resource condition. They do not qualify different context strata.
 `--target-only` constructs AR without a drafter/tree; device qualification is pending.
 
+For a separately declared fixed injection window, add `--injection-window 20`
+to each arm and use fresh output directories. The runner stops admitting requests
+at that deadline, then completes every accepted request and both workers' native
+drain. It retains chunk-visible output, completed and outstanding requests,
+due-but-uninjected requests, future arrivals, source exhaustion and the full
+accepted-set cost. Due-but-uninjected is client backlog, not an instantaneous
+native waiting-queue count. An exhausted source retains the window's idle tail.
+Keep a separate full-population replay for the equal-work comparison; window
+accepted sets may differ between arms. Choose the duration before looking at
+results; it is a measurement choice rather than a customer latency SLO.
+
 ## Validation and interpretation
 
 The runner retains every request, full IDs/text, EOS/finish reasons, independent
@@ -172,8 +183,11 @@ Cold/warm costs are separate. Primary equal-work totals contain only closed-loop
 services. Open-loop bands retain their complete-set cost, latency and descriptive
 effects, including any external arrival gaps; these do not establish saturated
 throughput. Injection-window services are descriptive and excluded from primary
-totals. Distinct populations and technical repeats are
-reported separately, without assuming statistical independence or inventing an ITL.
+totals. Window reads also recheck the declared deadline, enqueue boundaries,
+unfinished and waiting populations, and complete drain clocks. A window with no
+accepted requests reports zero tokens and a zero-size latency population with
+null latency values. Distinct populations and technical repeats are reported
+separately, without assuming statistical independence or inventing an ITL.
 Native C and actual pool blocks may differ and are shown explicitly; external
 maxseq/context and resource controls must match. The pinned runner fixes memory
 utilization to 0.85; legacy raw does not independently record that value. This
