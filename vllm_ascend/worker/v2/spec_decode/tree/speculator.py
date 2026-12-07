@@ -1,4 +1,5 @@
 import copy
+import time
 from typing import Any
 
 import torch
@@ -50,6 +51,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         self.tree_draft_tokens_handler = None
         self.calibration_identity = None
         self.calibration_identity_error = None
+        self.calibration_identity_prepare_s = self.calibration_profile_load_s = 0.0
         self.budget = tree_cfg.budget
         self.candidate_size = tree_cfg.candidate_size
         self.tree_shape = TreeShape(self.num_speculative_steps, self.budget)
@@ -160,6 +162,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             if isinstance(self.adaptive_budget, ContinuousTreeBudget):
                 self.adaptive_budget.configure_capacity(kv_cache_config.num_blocks)
                 self.adaptive_budget.hard_budget_limit = self.tree_config.amtb_max_budget or self.budget
+            identity_start = time.perf_counter()
             try:
                 self.calibration_identity = discover_deployment_identity(self.vllm_config, kv_cache_config, self.device)
             except (OSError, ValueError, RuntimeError) as error:
@@ -169,12 +172,16 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
                         "Cannot verify the calibration deployment identity; keep a fresh native OFF engine"
                     ) from error
                 logger.warning("Continuous calibration identity unavailable: %s", error)
+            finally:
+                self.calibration_identity_prepare_s = time.perf_counter() - identity_start
             if self.tree_config.amtb_calibration_profile is not None:
+                profile_start = time.perf_counter()
                 self.adaptive_budget.profile = BudgetProfile.from_dict(
                     self.tree_config.amtb_calibration_profile,
                     self.calibration_identity,
                     megatree_capabilities(self.budget),
                 )
+                self.calibration_profile_load_s = time.perf_counter() - profile_start
 
     def propose(
         self,
