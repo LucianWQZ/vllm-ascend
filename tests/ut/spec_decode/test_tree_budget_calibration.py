@@ -94,6 +94,10 @@ class TestTreeBudgetCalibration(unittest.TestCase):
 
     def test_profile_reuse_and_stable_identity_invalidation(self):
         profile, _ = self.profile()
+        content = profile.to_dict()
+        configured = C.BudgetProfile.from_dict(content, identity(), profile.capabilities)
+        content["rules"][0]["budget"] = 15
+        self.assertEqual(configured.choose(4, False, 512, (15, 32)), 32)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "profile.json"
             path.write_text(json.dumps(profile.to_dict()))

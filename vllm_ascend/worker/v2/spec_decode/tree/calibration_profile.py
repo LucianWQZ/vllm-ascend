@@ -220,7 +220,11 @@ class BudgetProfile:
     @classmethod
     def load(cls, path: str | Path, identity: Mapping, capabilities: BackendCapabilities) -> "BudgetProfile":
         """Reject mismatches before installing a controller or touching state."""
-        data = json.loads(Path(path).read_text())
+        return cls.from_dict(json.loads(Path(path).read_text()), identity, capabilities)
+
+    @classmethod
+    def from_dict(cls, data: Mapping, identity: Mapping, capabilities: BackendCapabilities) -> "BudgetProfile":
+        """Load JSON configuration content against an independent live identity."""
         required = {
             "schema_version",
             "identity",
