@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Host contract tests; synthetic times below are not hardware evidence."""
+
+import copy
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+_ROOT = Path(__file__).resolve().parents[3]
+_SPEC = importlib.util.spec_from_file_location(
+    "_tree_budget_calibration_cpu", _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/calibration_profile.py"
+)
+_CALIBRATION = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = _CALIBRATION
+_SPEC.loader.exec_module(_CALIBRATION)
+C = _CALIBRATION
+
+
+def identity():
+    return {
+        "target": "unit-test-target-revision",
+        "draft": "unit-test-draft-revision",
+        "backend_revision": "unit-test-implementation",
+        "device_type": "unit-test-device",
+        "topology": "unit-test-tp-pair",
+        "tp": 2,
+        "dtype": "bfloat16",
+        "attention_backend": "unit-test-attention",
+        "execution_mode": "eager",
+        "runtime_versions": {"torch": "unit-test-version"},
+        "resource_limits": {"max_model_len": 2048, "max_num_seqs": 8, "max_tree_budget": 48},
+        "workload": "unit-test-csv-family",
+    }
+
+
+def fixtures():
+    bands = [C.LoadBand("low", 1, 4, 2048), C.LoadBand("high", 5, 8, 2048)]
+    rows = [
+        C.BudgetMeasurement(band, n, f"{band}-frozen-input-1", wall, 100, r, r, True, r, n, 48)
+        for band, r, n, wall in (
+            ("low", 4, 15, 1.0),
+            ("low", 4, 32, 0.7),
+            ("high", 8, 15, 0.5),
+            ("high", 8, 32, 0.8),
+        )
+    ]
+    return bands, rows
+
+
+class TestTreeBudgetCalibration(unittest.TestCase):
+    def profile(self, **kwargs):
+        bands, rows = fixtures()
+        return C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15, **kwargs)
+
+    def test_backend_stops_at_n_and_does_not_infer_dynamic24(self):
+        caps = C.megatree_capabilities(48)
+        self.assertEqual(caps.budgets, (15, 32, 48))
+        plan = caps.plan(15)
+        self.assertEqual(
+            (plan.build_budget, plan.verify_budget, plan.storage_capacity, plan.state_slots), (15, 15, 48, 49)
+        )
+        self.assertEqual(C.megatree_capabilities(24).budgets, (24,))
+        for invalid in (24, 0, True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                caps.plan(invalid)
+        with self.assertRaises(ValueError):
+            C.megatree_capabilities(64)
+
+    def test_online_lookup_resource_filter_and_no_json_or_device_reads(self):
+        profile, _ = self.profile()
+        # Startup parsed the profile. The per-proposal lookup does no parsing.
+        with patch.object(C.json, "loads", side_effect=AssertionError("hot-path parsing")):
+            self.assertEqual(profile.choose(4, False, 512, (15, 32)), 32)
+            self.assertEqual(profile.choose(5, False, 512, (15, 32)), 15)
+            self.assertEqual(profile.choose(4, True, 512, (15, 32)), 15)
+            self.assertEqual(profile.choose(None, None, None, (15, 32)), 15)
+            self.assertEqual(profile.choose(0, False, 512, (15, 32)), 15)
+            self.assertEqual(profile.choose(4, False, 512, (15, 32), waiting_prefills=1), 15)
+            self.assertEqual(profile.choose(4, False, 512, (15,)), 15)
+            self.assertIsNone(profile.choose(4, False, 512, ()))
+            self.assertIsNone(profile.choose(4, False, 512))
+            self.assertIsNone(profile.choose(8, False, 512, (32,)))
+        for args in ((True, False, 512), (9, False, 512), (1, 0, 512), (1, False, 2049)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                profile.choose(*args)
+        with self.assertRaises(ValueError):
+            profile.choose(4, False, 512, (24,))
+
+    def test_profile_reuse_and_stable_identity_invalidation(self):
+        profile, _ = self.profile()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            path.write_text(json.dumps(profile.to_dict()))
+            reused = C.BudgetProfile.load(path, identity(), profile.capabilities)
+            self.assertEqual(reused.choose(4, False, 512, (15, 32)), 32)
+            for key, value in (("target", "other-model"), ("topology", "other-pair"), ("tp", 4)):
+                other = identity()
+                other[key] = value
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "identity mismatch"):
+                    C.BudgetProfile.load(path, other, profile.capabilities)
+            other = identity()
+            other["resource_limits"]["max_num_seqs"] = 4
+            with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                C.BudgetProfile.load(path, other, profile.capabilities)
+            with self.assertRaisesRegex(ValueError, "capability mismatch"):
+                C.BudgetProfile.load(path, identity(), C.megatree_capabilities(32))
+            tampered = profile.to_dict()
+            tampered["rules"][0]["budget"] = 24
+            path.write_text(json.dumps(tampered))
+            with self.assertRaises(ValueError):
+                C.BudgetProfile.load(path, identity(), profile.capabilities)
+
+    def test_failed_or_different_work_is_retained_but_never_selected(self):
+        bands, rows = fixtures()
+        failed = replace(rows[1], wall_seconds=0.01, output_tokens=0, completed_requests=0, correctness_passed=False)
+        rows[1] = failed
+        rows[3] = replace(rows[3], sample_id="different-input")
+        profile, report = C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+        self.assertEqual([rule.budget for rule in profile.rules], [15, 15])
+        self.assertFalse(report["bands"]["low"]["candidates"]["32"]["correctness_passed"])
+        self.assertFalse(report["bands"]["high"]["candidates"]["32"]["same_work"])
+        self.assertEqual(report["sample_count"], 4)
+        rows[0] = replace(rows[0], correctness_passed=False)
+        with self.assertRaisesRegex(ValueError, "Safe fallback failed"):
+            C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+
+    def test_actual_capacity_and_consumption_are_not_configuration_labels(self):
+        bands, rows = fixtures()
+        rows[1] = replace(rows[1], actual_budget=15)
+        profile, report = C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+        self.assertEqual(profile.choose(4, False, 512, (15, 32)), 15)
+        self.assertFalse(report["bands"]["low"]["candidates"]["32"]["actual_budget_matches"])
+        rows[1] = replace(rows[1], storage_capacity=32)
+        with self.assertRaisesRegex(ValueError, "physical capacities"):
+            C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+
+    def test_cost_only_tie_tolerance_and_calibration_bounds(self):
+        bands, rows = fixtures()
+        costs = [replace(row, full_production_cost=False) for row in rows]
+        profile, report = C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, costs, fallback_budget=15)
+        self.assertEqual(profile.selection_basis, "cost-only-conservative")
+        self.assertEqual(profile.measured_budgets, (15,))
+        self.assertEqual(profile.choose(4, False, 512, (15, 32)), 15)
+        self.assertTrue(report["independent_service_confirmation_required"])
+        rows[1] = replace(rows[1], wall_seconds=0.995)
+        tied, _ = C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+        self.assertEqual(tied.choose(4, False, 512, (15, 32)), 15)
+        with self.assertRaisesRegex(ValueError, "bounded"):
+            self.profile(max_samples=3)
+        capped = identity()
+        capped["resource_limits"]["max_tree_budget"] = 15
+        with self.assertRaisesRegex(ValueError, "hard budget limit"):
+            C.calibrate_profile(capped, C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+        overlap = copy.copy(bands)
+        overlap[1] = replace(bands[1], min_rows=4)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            C.calibrate_profile(identity(), C.megatree_capabilities(48), overlap, rows, fallback_budget=15)
+
+
+if __name__ == "__main__":
+    unittest.main()
