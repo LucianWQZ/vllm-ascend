@@ -298,7 +298,10 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             self._require(self._request_generations.get(req, (None,))[0] == slot, "Stale request generation")
             self._publications[req] = (decision.budget, slot, decision.generation)
             self._live_peaks[req] = max(self._live_peaks[req], decision.budget)
-        shape = decision.budget, bool(batch.has_prefill)
+        requests = tuple(
+            (req, slot, self._request_generations[req][1]) for req, slot in zip(decision.request_ids, decision.slots)
+        )
+        shape = decision.budget, bool(batch.has_prefill), requests
         if shape != self._last_proposal_shape:
             self._last_proposal_shape = shape
             self.proposal_transition_count += 1
@@ -352,7 +355,9 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             self.target_budget_histogram[key] = self.target_budget_histogram.get(key, 0) + 1
         self.last_consumed = tuple(consumed)
         self.target_steps += 1
-        shape = tuple(row[-1] for row in consumed)
+        # Identity changes matter even when a reused slot has the same width.
+        # Exclude publication generation so unchanged decode rounds stay cheap.
+        shape = tuple((req, slot, local_generation, count) for req, slot, local_generation, _, count in consumed)
         if shape != self._last_consumption_shape:
             self._last_consumption_shape = shape
             self.consumption_transition_count += 1

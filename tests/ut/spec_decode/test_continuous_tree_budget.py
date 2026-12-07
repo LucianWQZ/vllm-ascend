@@ -186,7 +186,7 @@ class TestContinuousTreeBudget(unittest.TestCase):
         self.assertEqual(chain.kernel.calls[-1][1][10], 15)
         self.assertEqual(controller._live_peaks["long"], 24)
         self.assertEqual(
-            [row[2:] for row in controller.proposal_transitions],
+            [row[2:4] for row in controller.proposal_transitions],
             [(15, True), (24, False), (15, True), (15, False)],
         )
         current.num_draft_tokens_per_req = [15, 15]
@@ -209,6 +209,35 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 helper.native_layout(1, 32),
             )
         self.assertEqual(len(chain.kernel.calls), calls)
+
+    def test_same_width_slot_replacement_is_retained_in_bounded_evidence(self):
+        chain = previous._production_chain(profile="continuous_v2", fixed_budget=15)
+        controller = chain.speculator.adaptive_budget
+        helper = previous.TestActualAdaptivePublication()
+        residents = {"long": 0}
+        helper.step(chain, residents, prefill=True)
+        helper.consume(chain)
+        residents["short"] = 1
+        helper.step(chain, residents, prefill=True, batch_mapping={"short": 1})
+        helper.consume(chain)
+        self.assertEqual(controller.proposal_transitions[-1][4], (("short", 1, 1),))
+        self.assertEqual(len(controller.proposal_transitions), 2)
+        consumed = previous.batch(residents)
+        consumed.num_draft_tokens_per_req = [15, 15]
+        controller.observe_consumed(consumed)
+        controller.observe_consumed(consumed)
+        self.assertEqual(len(controller.consumption_transitions), 1)
+        chain.handler.discard("short")
+        residents = {"long": 0, "replacement": 1}
+        helper.step(chain, residents, prefill=True, batch_mapping={"replacement": 1})
+        helper.consume(chain)
+        self.assertEqual(controller.proposal_transitions[-1][4], (("replacement", 1, 2),))
+        self.assertEqual(len(controller.proposal_transitions), 3)
+        consumed = previous.batch(residents)
+        consumed.num_draft_tokens_per_req = [15, 15]
+        controller.observe_consumed(consumed)
+        self.assertEqual(len(controller.consumption_transitions), 2)
+        self.assertEqual(controller.consumption_transitions[-1][2][1][:3], ("replacement", 1, 2))
 
     def test_intermediate_budget_is_capacity_constrained_and_unknown_actions_are_rejected(self):
         controller = budget.ContinuousTreeBudget(32)

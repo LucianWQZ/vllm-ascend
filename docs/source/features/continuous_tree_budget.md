@@ -68,8 +68,9 @@ retain their pending proposal lengths. Publication checks ownership; Target
 preparation checks the consumed count and slot. Native removal permits slot
 reuse with a fresh local generation. There is no drain after each eight requests.
 
-Status includes bounded tails of the last 64 proposal-budget and Target-shape
-changes, with publication and slot generations. Total change counters reveal
+Status includes bounded tails of the last 64 proposal and Target changes,
+including request identity, slot reuse and width changes even at unchanged
+budgets, with publication and slot generations. Total change counters reveal
 when a tail is truncated. These host-only observations use existing metadata;
 they add no tensor readback or device synchronization. Their runtime and final
 status-delivery costs are included in ON. They are not a full token trace.
