@@ -309,22 +309,30 @@ def compare(reference_paths, candidate_paths, input_root=None):
                     arm: [r["group"] for r in s["requests"]] for arm, s in (("reference", ls), ("candidate", rs))
                 },
                 equal_accepted_work=equal,
-                primary_eligible=not window and equal,
+                arrival_mode=ls["mode"],
+                primary_eligible=not window and equal and ls["mode"] == "closed",
                 effect=None,
-                interpretation="window: accepted populations may differ; excluded from primary totals"
-                if window
-                else "complete equal external work; descriptive service pair",
+                interpretation=(
+                    "window: accepted populations may differ; excluded from primary totals"
+                    if window
+                    else "open: complete equal external work; elapsed time includes arrival gaps; "
+                    "excluded from primary closed-loop totals"
+                    if ls["mode"] == "open"
+                    else "closed: complete equal external work; descriptive service pair"
+                ),
             )
-            if pair["primary_eligible"]:
+            if not window and equal:
                 pair["effect"] = effect(lm, rm)
             report["pairs"].append(pair)
     for band in sorted({p["band"] for p in report["pairs"]}):
-        pairs = [p for p in report["pairs"] if p["band"] == band and p["primary_eligible"]]
+        pairs = [p for p in report["pairs"] if p["band"] == band and p["effect"] is not None]
         if pairs:
             left, right = [totals([p[arm] for p in pairs]) for arm in ("reference", "candidate")]
             report["bands"][band] = dict(
                 paired_services=len(pairs),
                 n_distinct_populations=len({p["population_sha256"] for p in pairs}),
+                primary_eligible=all(p["primary_eligible"] for p in pairs),
+                arrival_modes=sorted({p["arrival_mode"] for p in pairs}),
                 reference=left,
                 candidate=right,
                 effect=effect(left, right),
@@ -340,7 +348,9 @@ def compare(reference_paths, candidate_paths, input_root=None):
         confidence_interval=None,
         n_definition="Distinct frozen input hashes per band; technical repeats do not establish independent clusters.",
         memory_utilization_basis="Recorded args or pinned constant0.85; legacy raw has no independent observation.",
-        limitations="Measured services in primary totals. No ITL, state release, calibration completeness "
+        limitations="Only closed-loop equal-work services enter primary totals. Open-loop full-service "
+        "effects include external arrival gaps and do not establish saturated throughput. "
+        "No ITL, state release, calibration completeness "
         "or deployment qualification inferred. Warmup file content has no recorded hash in legacy raw.",
     )
     return report

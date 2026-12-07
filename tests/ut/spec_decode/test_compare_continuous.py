@@ -161,11 +161,42 @@ class TestCompareContinuous(unittest.TestCase):
                 raw["services"][0]["mode"] = "open"
                 path.write_text(json.dumps(raw))
             report = C.compare([paths[0][0]], [paths[1][0]])
-            self.assertEqual(report["primary_totals"]["effect"]["hot_wall_reduction_fraction"], 0.5)
+            self.assertIsNone(report["primary_totals"])
+            self.assertFalse(report["pairs"][0]["primary_eligible"])
+            self.assertEqual(report["pairs"][0]["effect"]["hot_wall_reduction_fraction"], 0.5)
+            self.assertFalse(report["bands"]["default"]["primary_eligible"])
             paths[1][1]["load_plan"][0]["arrivals"] = [0.1]
             paths[1][0].write_text(json.dumps(paths[1][1]))
             with self.assertRaisesRegex(ValueError, "arrival program changed"):
                 C.compare([paths[0][0]], [paths[1][0]])
+
+    def test_mixed_arrivals_keep_open_elapsed_cost_out_of_primary_totals(self):
+        with tempfile.TemporaryDirectory(dir=_ROOT) as directory:
+            root = Path(directory)
+            paths = [fixture(root, adaptive) for adaptive in (False, True)]
+            arrivals = root / "arrivals.json"
+            arrivals.write_text(json.dumps([dict(group="task", at_s=0)]))
+            for path, raw in paths:
+                plan = copy.deepcopy(raw["load_plan"][0])
+                plan.update(
+                    label="open",
+                    arrivals=[0],
+                    arrival_file=str(arrivals),
+                    arrival_file_sha256=C.common.digest(arrivals),
+                )
+                raw["load_plan"].append(plan)
+                service = copy.deepcopy(raw["services"][0])
+                service.update(label="measure_0/open", band="open", mode="open")
+                service["requests"][0]["external_id"] = "measure_0/open/task"
+                service["complete_hot_wall_s"] *= 5
+                raw["services"].append(service)
+                path.write_text(json.dumps(raw))
+            report = C.compare([paths[0][0]], [paths[1][0]])
+            self.assertEqual(report["primary_totals"]["reference"]["complete_hot_wall_s"], 1)
+            self.assertEqual(report["primary_totals"]["candidate"]["complete_hot_wall_s"], 0.5)
+            self.assertEqual(report["bands"]["open"]["reference"]["complete_hot_wall_s"], 5)
+            self.assertFalse(report["bands"]["open"]["primary_eligible"])
+            self.assertTrue(report["bands"]["default"]["primary_eligible"])
 
     def test_equal_work_recomputes_totals_and_does_not_expand_n(self):
         with tempfile.TemporaryDirectory(dir=_ROOT) as directory:

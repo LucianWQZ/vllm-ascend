@@ -168,8 +168,11 @@ After relocating data, `--input-root DIR` resolves recorded input basenames and
 checks their hashes. Raw files remain unchanged; the summary path must be new.
 The CPU reader rechecks full IDs/text, EOS, CSV, both TP counters and native drain,
 then reports complete hot wall/TPS, actual R/N/query/padding and client latency.
-Cold/warm costs are separate; injection-window services are descriptive and excluded
-from primary equal-work totals. Distinct populations and technical repeats are
+Cold/warm costs are separate. Primary equal-work totals contain only closed-loop
+services. Open-loop bands retain their complete-set cost, latency and descriptive
+effects, including any external arrival gaps; these do not establish saturated
+throughput. Injection-window services are descriptive and excluded from primary
+totals. Distinct populations and technical repeats are
 reported separately, without assuming statistical independence or inventing an ITL.
 Native C and actual pool blocks may differ and are shown explicitly; external
 maxseq/context and resource controls must match. The pinned runner fixes memory
