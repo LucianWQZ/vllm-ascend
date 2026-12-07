@@ -6,8 +6,11 @@ import copy
 import importlib.util
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -260,6 +263,36 @@ class TestCalibrationCollector(unittest.TestCase):
             self.assertEqual(journal["status"], "deadline_exceeded")
             with self.assertRaises(ProcessLookupError):
                 os.killpg(journal["pgid"], 0)
+
+    def test_parent_termination_and_keyboard_interrupt_drain_cpu_child(self):
+        # Each wrapper owns one real CPU child in a distinct session. Signal
+        # only the wrapper, reproducing an outer launcher's cleanup boundary.
+        script = (
+            "import sys; from pathlib import Path; "
+            f"sys.path.insert(0, {str(_ROOT / 'benchmarks/amtb')!r}); "
+            "import collect_budget_calibration as c; "
+            "c.launch([sys.executable, '-c', 'import time; time.sleep(30)'], Path(sys.argv[1]), 20, {})"
+        )
+        for interrupt in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=interrupt), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                wrapper = subprocess.Popen([sys.executable, "-B", "-c", script, directory], stderr=subprocess.PIPE)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (root / "process.json").exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue((root / "process.json").exists())
+                    os.kill(wrapper.pid, interrupt)
+                    wrapper.communicate(timeout=5)
+                    self.assertNotEqual(wrapper.returncode, 0)
+                    journal = json.loads((root / "process.json").read_text())
+                    self.assertEqual(journal["status"], "interrupted")
+                    with self.assertRaises(ProcessLookupError):
+                        os.killpg(journal["pgid"], 0)
+                finally:
+                    if wrapper.poll() is None:
+                        wrapper.terminate()
+                        wrapper.communicate(timeout=5)
 
 
 if __name__ == "__main__":

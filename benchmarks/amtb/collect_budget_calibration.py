@@ -109,31 +109,68 @@ def actual_identity(raw):
 def launch(argv, output, remaining, journal):
     """Own one child session; a deadline terminates only this registered group."""
     start = time.monotonic()
-    with (output / "process.log").open("x") as log:
-        process = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        journal.update(pid=process.pid, pgid=process.pid, argv=argv, status="running")
-        write(output / "process.json", journal)
+    process, pending_signal, interruptible = None, None, False
+
+    def on_signal(signum, _frame):
+        nonlocal pending_signal
+        pending_signal = signum
+        # Popen must finish registering its child before an exception can
+        # unwind it. A signal in that short window is handled immediately below.
+        if interruptible:
+            if signum == signal.SIGINT:
+                raise KeyboardInterrupt
+            raise SystemExit(128 + signum)
+
+    def stop_owned_session():
+        if process is None or process.returncode is not None:
+            return
+        # Keep the leader unreaped until teardown. Its PID cannot be reused,
+        # including when it has exited but still owns live worker descendants.
         try:
-            code = process.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            # Do not reap the session leader until group teardown: its PID
-            # cannot be reused while it remains our live child or zombie.
-            try:
-                require(os.getpgid(process.pid) == process.pid, "Calibration child changed process ownership")
-                os.killpg(process.pid, signal.SIGTERM)
-                time.sleep(1)
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait(timeout=30)
-            journal.update(status="deadline_exceeded", process_wall_s=time.monotonic() - start)
+            require(os.getpgid(process.pid) == process.pid, "Calibration child changed process ownership")
+            os.killpg(process.pid, signal.SIGTERM)
+            time.sleep(1)
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=30)
+
+    with (output / "process.log").open("x") as log:
+        previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            process = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            journal.update(pid=process.pid, pgid=process.pid, argv=argv, status="running")
+            interruptible = True
+            if pending_signal is not None:
+                on_signal(pending_signal, None)
             write(output / "process.json", journal)
-            raise TimeoutError("Calibration deadline reached; no further models will start") from None
-        journal.update(
-            status="complete" if code == 0 else "failed", exit_code=code, process_wall_s=time.monotonic() - start
-        )
-        write(output / "process.json", journal)
-        require(code == 0, "Calibration model process failed; inspect its retained log before retrying")
+            code = process.wait(timeout=remaining)
+            journal.update(
+                status="complete" if code == 0 else "failed", exit_code=code, process_wall_s=time.monotonic() - start
+            )
+            write(output / "process.json", journal)
+            require(code == 0, "Calibration model process failed; inspect its retained log before retrying")
+        except BaseException as error:
+            interruptible = False
+            timed_out = isinstance(error, subprocess.TimeoutExpired)
+            journal.update(
+                status="deadline_exceeded" if timed_out else "interrupted" if pending_signal else "failed",
+                error=f"{type(error).__name__}: {error}",
+                process_wall_s=time.monotonic() - start,
+            )
+            try:
+                write(output / "process.json", journal)
+            finally:
+                stop_owned_session()
+            journal["process_wall_s"] = time.monotonic() - start
+            write(output / "process.json", journal)
+            if timed_out:
+                raise TimeoutError("Calibration deadline reached; no further models will start") from None
+            raise
+        finally:
+            interruptible = False
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
     return read(output / "service" / "raw_results.json")
 
 
@@ -382,7 +419,7 @@ def collect(args):
         module.BudgetProfile.load(args.output / "profile.json", identity, caps)
         state.update(complete=True, calibration_summary=summary)
         return state
-    except Exception as error:
+    except BaseException as error:
         state["error"] = f"{type(error).__name__}: {error}"
         raise
     finally:
