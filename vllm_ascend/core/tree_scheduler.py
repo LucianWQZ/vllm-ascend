@@ -52,9 +52,11 @@ class TreeScheduler(Scheduler):
         validate_scope(self)
         if mode == "ON":
             require(self.tree_budget == 48, "Adaptive reservations require native C48")
-            self._amtb_reservation = AdaptiveTreeReservation(
-                self.kv_cache_manager, continuous=True
-            ) if self._tree_continuous_profile else AdaptiveTreeReservation(self.kv_cache_manager)
+            self._amtb_reservation = (
+                AdaptiveTreeReservation(self.kv_cache_manager, continuous=True)
+                if self._tree_continuous_profile
+                else AdaptiveTreeReservation(self.kv_cache_manager)
+            )
             # Explicit instance dispatch; the helper retains the original bound
             # native allocator and calls it once. No class hook is installed.
             self.kv_cache_manager.allocate_slots = self._amtb_reservation.allocate_slots
@@ -65,6 +67,8 @@ class TreeScheduler(Scheduler):
             try:
                 validate_scope(self)
                 helper = self._amtb_reservation
+                if helper is not None and self._tree_continuous_profile:
+                    helper.observe_publications(self.running)
                 if helper is not None and not self._tree_continuous_profile and helper.active_cohort is None:
                     require(not self.running, "Running requests outside an explicit finite8 cohort")
                     if self.waiting and getattr(self._pause_state, "name", None) == "UNPAUSED":

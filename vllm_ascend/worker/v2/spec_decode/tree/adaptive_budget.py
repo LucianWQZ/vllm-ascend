@@ -61,6 +61,8 @@ class AdaptiveTreeBudget:
         self.built = False
         self.failed = False
         self.histogram: dict[str, int] = {}
+        self.prefill_histogram: dict[str, int] = {}
+        self.decode_histogram: dict[str, int] = {}
 
     def _require(self, condition: bool, message: str) -> None:
         if not condition:
@@ -165,6 +167,8 @@ class AdaptiveTreeBudget:
         budget = 0 if skipped else decision.budget
         key = f"{len(ids)}/{budget}"
         self.histogram[key] = self.histogram.get(key, 0) + 1
+        phase_histogram = self.prefill_histogram if batch.has_prefill else self.decode_histogram
+        phase_histogram[key] = phase_histogram.get(key, 0) + 1
         return BudgetDecision(decision.generation, decision.batch_identity, ids, slots, budget)
 
     def abort(self) -> None:
@@ -184,15 +188,24 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
     selection is added separately from lifecycle qualification.
     """
 
-    def __init__(self, fixed_budget: int = NARROW_BUDGET):
+    def __init__(self, fixed_budget: int = NARROW_BUDGET, max_requests: int = COHORT_SIZE):
         super().__init__()
-        if type(fixed_budget) is not int or fixed_budget != NARROW_BUDGET:
-            raise ValueError("Continuous lifecycle qualification currently requires fixed 15")
+        if type(max_requests) is not int or not 1 <= max_requests <= COHORT_SIZE:
+            raise ValueError("Continuous max requests must be in 1..8")
+        self.max_requests = max_requests
+        if type(fixed_budget) is not int or fixed_budget not in (15, 32, 48):
+            raise ValueError("Continuous budgets must use supported 15/32/48-node actions")
         self.fixed_budget = fixed_budget
         self._live_slots: dict[str, int] = {}
         self._slot_generations: dict[int, int] = {}
         self._request_generations: dict[str, tuple[int, int]] = {}
         self._publications: dict[str, tuple[int, int, int]] = {}
+        self._live_peaks: dict[str, int] = {}
+        self._total_blocks: int | None = None
+        self.profile = None
+        self.target_budget_histogram: dict[str, int] = {}
+        self.capacity_fallbacks = 0
+        self.last_consumed: tuple[tuple[str, int, int, int, int], ...] = ()
         self.joined_prefills = 0
         self.slot_reuses = 0
 
@@ -203,14 +216,15 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self._require(not getattr(batch, "is_dummy", False), "AMTB does not support graph capture")
         self._require(not batch.has_structured_output_reqs, "AMTB does not support structured decoding")
         rows, prefill = batch.num_reqs, batch.has_prefill
-        self._require(type(rows) is int and 1 <= rows <= COHORT_SIZE, "Invalid proposal request count")
+        self._require(type(rows) is int and 1 <= rows <= self.max_requests, "Invalid proposal request count")
         self._require(type(prefill) is bool, "Missing actual host prefill flag")
         self._require(
-            type(batch.num_tokens) is int and batch.num_tokens > 0
+            type(batch.num_tokens) is int
+            and batch.num_tokens > 0
             and type(batch.num_tokens_after_padding) is int
             and batch.num_tokens_after_padding >= batch.num_tokens
             and type(batch.num_reqs_after_padding) is int
-            and rows <= batch.num_reqs_after_padding <= COHORT_SIZE,
+            and rows <= batch.num_reqs_after_padding <= self.max_requests,
             "Invalid current Target execution shape",
         )
         request_ids = tuple(batch.req_ids[:rows])
@@ -219,13 +233,17 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self._require(
             len(request_ids) == len(slots) == len(set(request_ids)) == len(set(slots)) == rows
             and len(set(residents.values())) == len(residents)
-            and all(slot >= 0 and residents.get(req) == slot for req, slot in zip(request_ids, slots)),
+            and all(
+                0 <= slot < self.max_requests and residents.get(req) == slot for req, slot in zip(request_ids, slots)
+            )
+            and len(residents) <= self.max_requests,
             "AMTB proposal request/slot mapping changed",
         )
         # Host request removal is the worker's native slot retirement boundary.
         for req in self._live_slots.keys() - resident_ids:
             self._request_generations.pop(req, None)
             self._publications.pop(req, None)
+            self._live_peaks.pop(req, None)
         self._live_slots = {req: slot for req, slot in self._live_slots.items() if req in resident_ids}
         self._require(
             all(residents[req] == slot for req, slot in self._live_slots.items()),
@@ -242,13 +260,26 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             self.joined_prefills += int(bool(self._live_slots))
             self.slot_reuses += int(previous > 0)
             self._live_slots[req] = slot
+            self._live_peaks[req] = NARROW_BUDGET
         else:
             self._require(
                 all(self._live_slots.get(req) == slot for req, slot in zip(request_ids, slots)),
                 "Decode request has no native completed prefill",
             )
         self.generation += 1
-        self.active = BudgetDecision(self.generation, id(batch), request_ids, slots, self.fixed_budget)
+        feasible = self.feasible_budgets(request_ids)
+        context = None
+        if hasattr(batch, "seq_lens_np") and batch.seq_lens_np is not None:
+            context = max(int(value) for value in batch.seq_lens_np[:rows])
+        if self.profile is None:
+            preferred = NARROW_BUDGET if prefill else self.fixed_budget
+            legal = tuple(n for n in feasible if n <= preferred)
+            budget = max(legal) if legal else None
+        else:
+            budget = self.profile.choose(rows, prefill, context, feasible)
+        self._require(budget is not None, "No legal resident budget remains; restart this worker")
+        self.capacity_fallbacks += int(not prefill and budget < self.fixed_budget)
+        self.active = BudgetDecision(self.generation, id(batch), request_ids, slots, budget)
         self.built = False
         return self.active
 
@@ -257,8 +288,51 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         for req, slot in zip(decision.request_ids, decision.slots):
             self._require(self._request_generations.get(req, (None,))[0] == slot, "Stale request generation")
             self._publications[req] = (decision.budget, slot, decision.generation)
+            self._live_peaks[req] = max(self._live_peaks[req], decision.budget)
         return decision
 
     def publication_matches(self, req: str, budget: int, slot: int, generation: int) -> bool:
         """Validate a request-local publication, not the latest batch counter."""
         return self._publications.get(req) == (budget, slot, generation) and self._live_slots.get(req) == slot
+
+    def configure_capacity(self, total_blocks: int) -> None:
+        """Bind immutable pool geometry once, before real requests are admitted."""
+        self._require(
+            type(total_blocks) is int and total_blocks >= 177 and self._total_blocks is None and not self._live_slots,
+            "Continuous capacity must be configured once before service",
+        )
+        self._total_blocks = total_blocks
+
+    def feasible_budgets(self, request_ids: tuple[str, ...]) -> tuple[int, ...]:
+        if self._total_blocks is None:
+            # CPU call-chain checks and conservative initial operation cannot
+            # authorize any growth without the actual initialized pool size.
+            return (NARROW_BUDGET,)
+        selected = set(request_ids)
+        return tuple(
+            n
+            for n in (15, 32, 48)
+            if sum(10 * (max(peak, n if req in selected else 0) + 1) + 16 for req, peak in self._live_peaks.items())
+            <= self._total_blocks - 1
+        )
+
+    def observe_consumed(self, batch) -> None:
+        """Bind actual host Target row lengths to earlier request publications."""
+        if getattr(batch, "is_dummy", False):
+            return
+        rows = batch.num_reqs
+        counts = batch.num_draft_tokens_per_req
+        consumed = []
+        for index, req in enumerate(batch.req_ids[:rows]):
+            count = 0 if counts is None else int(counts[index])
+            publication = self._publications.get(req)
+            if count:
+                self._require(
+                    publication is not None and 0 <= count <= publication[0], "Target consumes an unknown tree"
+                )
+                _, slot, generation = publication
+                self._require(int(batch.idx_mapping_np[index]) == slot, "Target consumes a stale request slot")
+                consumed.append((req, slot, self._request_generations[req][1], generation, count))
+            key = f"{rows}/{count}"
+            self.target_budget_histogram[key] = self.target_budget_histogram.get(key, 0) + 1
+        self.last_consumed = tuple(consumed)

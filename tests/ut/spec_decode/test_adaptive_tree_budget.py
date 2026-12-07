@@ -240,7 +240,7 @@ class _DraftIds:
         self.req_ids, self.draft_token_ids = req_ids, draft_token_ids
 
 
-def _production_chain(mode="ON"):
+def _production_chain(mode="ON", profile="finite8_15_32_v1", fixed_budget=15):
     spec = importlib.util.find_spec("vllm")
     if spec is None or not spec.submodule_search_locations:
         raise RuntimeError("A discoverable vLLM source dependency is required")
@@ -289,7 +289,11 @@ def _production_chain(mode="ON"):
     builder_path = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/mega_tree_builder.py"
     _exec_ast([_selected_class(builder_path, "DFlash2MegaTreeBuilder")], builder_path, namespace)
     cfg = SimpleNamespace(
-        amtb=mode, amtb_profile="finite8_15_32_v1" if mode == "ON" else None, budget=48, candidate_size=64, amtb_fixed_budget=None
+        amtb=mode,
+        amtb_profile=profile if mode == "ON" else None,
+        budget=48,
+        candidate_size=64,
+        amtb_fixed_budget=fixed_budget if profile == "continuous_v2" else None,
     )
     namespace["get_ascend_config"] = lambda: SimpleNamespace(tree_spec_config=cfg)
 
@@ -434,9 +438,9 @@ class TestActualAdaptivePublication(unittest.TestCase):
         self.assertFalse(controller.built)
         self.assertEqual(chain.handler._pending_counts, {})
 
-    def step(self, chain, residents, *, prefill=False, skipped=False):
+    def step(self, chain, residents, *, prefill=False, skipped=False, batch_mapping=None):
         chain.states.req_id_to_index = dict(residents)
-        current = batch(residents, prefill=prefill)
+        current = batch(residents if batch_mapping is None else batch_mapping, prefill=prefill)
         current.tree_acceptance = None
         current.idx_mapping = current.idx_mapping_np
         with patch.dict(sys.modules, chain.modules):
@@ -617,6 +621,18 @@ class TestActualAdaptivePublication(unittest.TestCase):
                 cfg.amtb, cfg.budget = "ON", capacity
                 with self.assertRaisesRegex(ValueError, "C48"):
                     validate(cfg, runtime)
+            cfg.budget, cfg.amtb_profile = 48, "continuous_v2"
+            for limit in (1, 4, 8):
+                runtime.scheduler_config.max_num_seqs = limit
+                validate(cfg, runtime)
+            for limit in (0, 9, True):
+                runtime.scheduler_config.max_num_seqs = limit
+                with self.assertRaisesRegex(ValueError, "max_num_seqs"):
+                    validate(cfg, runtime)
+            cfg.amtb_profile, runtime.scheduler_config.max_num_seqs = "finite8_15_32_v1", 4
+            with self.assertRaisesRegex(ValueError, "max_num_seqs"):
+                validate(cfg, runtime)
+            runtime.scheduler_config.max_num_seqs = 8
             cfg.budget, cfg.amtb_profile = 48, None
             with self.assertRaisesRegex(ValueError, "explicit"):
                 validate(cfg, runtime)

@@ -41,7 +41,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         self.adaptive_budget = None
         if tree_cfg.amtb == "ON":
             self.adaptive_budget = (
-                ContinuousTreeBudget(tree_cfg.amtb_fixed_budget or 15)
+                ContinuousTreeBudget(tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs)
                 if tree_cfg.amtb_profile == CONTINUOUS_PROFILE
                 else AdaptiveTreeBudget(tree_cfg.amtb_profile)
             )
@@ -152,6 +152,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             target_attn_groups,
         )
         self.supports_decode_metadata_update = False
+        if isinstance(self.adaptive_budget, ContinuousTreeBudget):
+            self.adaptive_budget.configure_capacity(kv_cache_config.num_blocks)
 
     def propose(
         self,

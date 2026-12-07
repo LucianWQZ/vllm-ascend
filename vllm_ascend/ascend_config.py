@@ -408,7 +408,7 @@ class TreeSpecConfig:
     candidate_size: Literal[64] = 64
     amtb: Literal["OFF", "ON"] = "OFF"
     amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
-    amtb_fixed_budget: Literal[15] | None = None
+    amtb_fixed_budget: Literal[15, 32, 48] | None = None
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         if not vllm_config.use_v2_model_runner:
@@ -452,13 +452,17 @@ class TreeSpecConfig:
                 or not spec.enforce_eager
                 or scheduler.async_scheduling
                 or scheduler.enable_chunked_prefill
-                or scheduler.max_num_seqs != 8
+                or (
+                    scheduler.max_num_seqs != 8
+                    if self.amtb_profile == "finite8_15_32_v1"
+                    else type(scheduler.max_num_seqs) is not int or not 1 <= scheduler.max_num_seqs <= 8
+                )
                 or target.max_model_len != 2048
                 or cache.enable_prefix_caching
             ):
                 raise ValueError(
-                    "The finite8 profile requires TP2, eager, synchronous isolated prefills, "
-                    "max_num_seqs=8, max_model_len=2048, and no prefix caching"
+                    "Tree profiles require TP2, eager, synchronous isolated prefills, "
+                    "max_model_len=2048, no prefix caching, and max_num_seqs=8 for finite8 or 1..8 for continuous"
                 )
             if vllm_config.kv_transfer_config is not None or vllm_config.ec_transfer_config is not None:
                 raise ValueError("The finite8 profile does not support cache connectors")

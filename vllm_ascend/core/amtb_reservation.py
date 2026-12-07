@@ -118,6 +118,7 @@ class AdaptiveTreeReservation:
         self._allocation_denials = 0
         self._continuous_admissions = 0
         self._continuous_finishes = 0
+        self._published: dict[str, int] = {}
         self._types = _native_types()
         t = self._types
         kv = kv_cache_manager
@@ -332,11 +333,15 @@ class AdaptiveTreeReservation:
         free = self._pool.get_num_free_blocks()
         _require(
             type(self._total_blocks) is int
-            and self._total_blocks >= (1 + self._request_bound(self._initial_budget) if self._continuous else MINIMUM_BLOCKS)
+            and self._total_blocks
+            >= (1 + self._request_bound(self._initial_budget) if self._continuous else MINIMUM_BLOCKS)
             and type(free) is int
             and free >= 0,
-            ("Actual typed pool below the startup reservation or invalid free stock" if self._continuous
-             else "Actual typed pool below 2025 or invalid free stock"),
+            (
+                "Actual typed pool below the startup reservation or invalid free stock"
+                if self._continuous
+                else "Actual typed pool below 2025 or invalid free stock"
+            ),
         )
         _require(self._total_blocks == 1 + free + held, "Pool stock does not close: pop/deferred/unowned blocks")
         if idle:
@@ -391,7 +396,10 @@ class AdaptiveTreeReservation:
         _require(0 <= count <= PHYSICAL_CAPACITY, "Published tree exceeds physical capacity")
         if not count and request.num_computed_tokens >= request.num_prompt_tokens and num_new_tokens > 1:
             count = PHYSICAL_CAPACITY  # Unknown padding is never a root-only proposal.
-        _require(count in (0, NARROW_BUDGET, WIDE_BUDGET), "Only real published 0/15/32 budgets are supported")
+        _require(
+            count in ((0, 15, 32, 48) if self._continuous else (0, NARROW_BUDGET, WIDE_BUDGET)),
+            "Only real published 0/15/32 budgets are supported",
+        )
         return count
 
     @staticmethod
@@ -399,6 +407,30 @@ class AdaptiveTreeReservation:
         # Reserve a request's full supported context, not only today's rows.
         # State pages retain the successful non-root peak plus its root.
         return GDN_GROUPS * (peak + 1) + TARGET_GROUPS * 3 + DRAFT_GROUPS * 4
+
+    def observe_publications(self, requests: Any) -> None:
+        """Reserve already published pending growth before admitting a prefill.
+
+        This runs at the owning scheduler boundary. Published proposal lengths
+        are host metadata from an earlier completed draft, never future Target
+        acceptance. Allocated peaks and pending lengths remain distinct.
+        """
+        with self._lock:
+            _require(self._continuous and self._failed is None, "Healthy continuous scheduler required")
+            self._identities()
+            published = {}
+            for request in requests:
+                _require(type(request) is self._types.request, "Native Request required")
+                ids = request.spec_token_ids
+                _require(ids is None or type(ids) is list, "Native published proposal list required")
+                count = len(ids or ())
+                _require(count in (0, 15, 32, 48), "Unsupported pending continuous tree length")
+                if request.request_id in self._peak:
+                    published[request.request_id] = count
+            _require(set(published) == set(self._peak), "Live reservation is absent from scheduler running requests")
+            commitment = sum(self._request_bound(max(n, published[req])) for req, n in self._peak.items())
+            _require(commitment <= self._total_blocks - 1, "Published trees exceed the real pool commitment")
+            self._published = published
 
     def _continuous_before(self, request: Any, count: int) -> bool:
         self._identities()
@@ -409,8 +441,12 @@ class AdaptiveTreeReservation:
                 count == 0 and request.num_computed_tokens < request.num_prompt_tokens,
                 "A new continuous request must enter through its native complete prefill",
             )
-        effective = max(self._peak.get(request_id, self._initial_budget), count)
-        commitment = sum(self._request_bound(n) for req, n in self._peak.items() if req != request_id)
+        effective = max(self._peak.get(request_id, self._initial_budget), self._published.get(request_id, 0), count)
+        commitment = sum(
+            self._request_bound(max(n, self._published.get(req, 0)))
+            for req, n in self._peak.items()
+            if req != request_id
+        )
         commitment += self._request_bound(effective)
         if commitment > self._total_blocks - 1:
             # No native call, owner insertion, peak growth or block mutation.
@@ -521,6 +557,7 @@ class AdaptiveTreeReservation:
                 owners = self._ledger()
                 _require(request_id not in owners, "Finished request still owns native state")
                 self._peak.pop(request_id, None)
+                self._published.pop(request_id, None)
                 self._admitted.discard(request_id)
                 self._continuous_finishes += 1
                 return
@@ -567,7 +604,12 @@ class AdaptiveTreeReservation:
                 "continuous_admissions": self._continuous_admissions,
                 "continuous_finishes": self._continuous_finishes,
                 "allocation_denials": self._allocation_denials,
-                "committed_bound": sum(self._request_bound(n) for n in self._peak.values()) if self._continuous else None,
+                "committed_bound": sum(
+                    self._request_bound(max(n, self._published.get(req, 0))) for req, n in self._peak.items()
+                )
+                if self._continuous
+                else None,
+                "published": dict(self._published),
                 "cohort": self._cohort,
                 "admitted": sorted(self._admitted),
                 "finished": sorted(self._finished),
