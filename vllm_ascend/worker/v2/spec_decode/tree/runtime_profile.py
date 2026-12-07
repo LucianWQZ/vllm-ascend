@@ -138,6 +138,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "distributed/device_communicators/shm_broadcast.py",
             "distributed/device_communicators/shm_tensor_arena.py",
             "v1/worker/gpu/spec_decode/utils.py",
+            "third_party/flash_linear_attention/ops/fused_recurrent.py",
         )
     )
     try:

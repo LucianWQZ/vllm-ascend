@@ -199,6 +199,69 @@ def _flatten_recurrent_state_indices(
     return state_indices[seq_ids, slot_ids].contiguous()
 
 
+def _ordinary_recurrent_gdn(
+    query,
+    key,
+    value,
+    state,
+    *,
+    g,
+    beta,
+    scale,
+    actual_seq_lengths,
+    ssm_state_indices,
+    query_start_loc,
+    num_decodes,
+):
+    """Keep ordinary decode's state dtype; never retry a failed native op.
+
+    Current CANN GDN tiling requires BF16 beta and BF16 state.  The existing
+    core recurrent primitive supports the caller's FP32 state.  It takes
+    cumulative boundaries, whereas CANN takes [0, length_0, length_1, ...].
+    Only normal one-token-per-request decode is routed here, never spec trees.
+    """
+    if state.dtype == torch.bfloat16 and beta.dtype == torch.bfloat16:
+        return recurrent_gated_delta_rule(
+            query,
+            key,
+            value,
+            state,
+            g=g,
+            beta=beta,
+            scale=scale,
+            actual_seq_lengths=actual_seq_lengths,
+            ssm_state_indices=ssm_state_indices,
+        )
+
+    # These are host metadata checks, with no synchronization or D2H.  The
+    # core kernel indexes Q/K/V/g/beta densely and supports a strided owner
+    # index vector and the actual per-page stride of the state pool.
+    if query.shape[0] != num_decodes or ssm_state_indices.ndim != 1:
+        raise ValueError("Ordinary recurrent fallback requires one token and one 1D owner index per decode")
+    if ssm_state_indices.numel() != num_decodes or query_start_loc.numel() < num_decodes + 1:
+        raise ValueError("Ordinary recurrent fallback has inconsistent decode metadata")
+    if state.ndim != 4 or state.stride(-1) != 1 or state.stride(-2) != state.shape[-1]:
+        raise ValueError("Ordinary recurrent fallback requires dense [owner, Hv, V, K] state pages")
+    if state.stride(-3) != state.shape[-2] * state.shape[-1]:
+        raise ValueError("Ordinary recurrent fallback requires dense state head layout")
+
+    output, _ = fused_recurrent_gated_delta_rule(
+        q=query.unsqueeze(0).contiguous(),
+        k=key.unsqueeze(0).contiguous(),
+        v=value.unsqueeze(0).contiguous(),
+        g=g.unsqueeze(0).contiguous(),
+        beta=beta.unsqueeze(0).contiguous(),
+        scale=scale,
+        initial_state=state,
+        inplace_final_state=True,
+        cu_seqlens=query_start_loc[: num_decodes + 1],
+        ssm_state_indices=ssm_state_indices,
+        num_accepted_tokens=None,
+        use_qk_l2norm_in_kernel=False,
+    )
+    return output.squeeze(0)
+
+
 def _split_head_first_conv_output(
     output: torch.Tensor, num_k_heads: int, num_v_heads: int
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -913,7 +976,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             actual_seq_lengths = attn_metadata.non_spec_decode_metadata.actual_seq_lengths
             query_decode = l2norm_fwd(query_decode.contiguous())
             key_decode = l2norm_fwd(key_decode.contiguous())
-            core_attn_out_decode = recurrent_gated_delta_rule(
+            core_attn_out_decode = _ordinary_recurrent_gdn(
                 query_decode.squeeze(0),
                 key_decode.squeeze(0),
                 value_decode.squeeze(0),
@@ -926,6 +989,8 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                     non_spec_state_indices_tensor,
                     num_decode_tokens,
                 ),
+                query_start_loc=attn_metadata.non_spec_decode_metadata.causal_conv1d.query_start_loc,
+                num_decodes=attn_metadata.num_decodes,
             ).unsqueeze(0)
         else:
             core_attn_out_decode = None
@@ -1060,7 +1125,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             actual_seq_lengths = attn_metadata.non_spec_decode_metadata.actual_seq_lengths
             query_non_spec = l2norm_fwd(query_non_spec)
             key_non_spec = l2norm_fwd(key_non_spec)
-            core_attn_out_non_spec = recurrent_gated_delta_rule(
+            core_attn_out_non_spec = _ordinary_recurrent_gdn(
                 query_non_spec.squeeze(0),
                 key_non_spec.squeeze(0),
                 value_non_spec.squeeze(0),
@@ -1073,6 +1138,8 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                     non_spec_state_indices_tensor,
                     num_decode_tokens,
                 ),
+                query_start_loc=attn_metadata.non_spec_decode_metadata.causal_conv1d.query_start_loc,
+                num_decodes=attn_metadata.num_decodes,
             ).unsqueeze(0)
         else:
             core_attn_out_non_spec, last_recurrent_state = None, None
