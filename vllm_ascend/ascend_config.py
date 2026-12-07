@@ -409,6 +409,8 @@ class TreeSpecConfig:
     amtb: Literal["OFF", "ON"] = "OFF"
     amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
     amtb_fixed_budget: Literal[15, 32, 48] | None = None
+    amtb_max_budget: Literal[15, 32, 48] | None = None
+    amtb_calibration_profile: dict[str, Any] | None = None
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         if not vllm_config.use_v2_model_runner:
@@ -438,6 +440,20 @@ class TreeSpecConfig:
 
         if self.amtb == "ON" and self.amtb_profile is None:
             raise ValueError("AMTB ON requires an explicit supported profile")
+        if (
+            self.amtb == "ON"
+            and self.amtb_profile == "continuous_v2"
+            and self.amtb_calibration_profile is None
+            and self.amtb_fixed_budget is None
+        ):
+            raise ValueError("Continuous AMTB requires a calibrated profile or an explicit fixed diagnostic action")
+        if self.amtb_calibration_profile is not None:
+            if self.amtb != "ON" or self.amtb_profile != "continuous_v2" or self.amtb_fixed_budget is not None:
+                raise ValueError("A calibration profile requires continuous AMTB ON without a fixed action")
+        if self.amtb_max_budget is not None and self.amtb_profile != "continuous_v2":
+            raise ValueError("An AMTB hard budget limit is restricted to the continuous profile")
+        if self.amtb_max_budget is not None and self.amtb_max_budget > self.budget:
+            raise ValueError("The AMTB hard budget limit exceeds physical tree capacity")
         if self.amtb_fixed_budget is not None and self.amtb_profile != "continuous_v2":
             raise ValueError("An AMTB fixed action is restricted to the continuous profile")
         if self.amtb_profile is not None:

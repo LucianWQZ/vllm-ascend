@@ -576,7 +576,14 @@ class TestActualAdaptivePublication(unittest.TestCase):
         namespace = {}
         _exec_ast([_selected_class(path, "TreeSpecConfig", ("validate_runtime",))], path, namespace)
         validate = namespace["TreeSpecConfig"].validate_runtime
-        cfg = SimpleNamespace(amtb="ON", amtb_profile="finite8_15_32_v1", budget=48, amtb_fixed_budget=None)
+        cfg = SimpleNamespace(
+            amtb="ON",
+            amtb_profile="finite8_15_32_v1",
+            budget=48,
+            amtb_fixed_budget=None,
+            amtb_max_budget=None,
+            amtb_calibration_profile=None,
+        )
         spec = SimpleNamespace(
             draft_model_config=SimpleNamespace(architectures=["DFlash2DraftModel"]),
             use_dflash=lambda: True,
@@ -621,7 +628,7 @@ class TestActualAdaptivePublication(unittest.TestCase):
                 cfg.amtb, cfg.budget = "ON", capacity
                 with self.assertRaisesRegex(ValueError, "C48"):
                     validate(cfg, runtime)
-            cfg.budget, cfg.amtb_profile = 48, "continuous_v2"
+            cfg.budget, cfg.amtb_profile, cfg.amtb_fixed_budget = 48, "continuous_v2", 15
             for limit in (1, 4, 8):
                 runtime.scheduler_config.max_num_seqs = limit
                 validate(cfg, runtime)
@@ -629,6 +636,13 @@ class TestActualAdaptivePublication(unittest.TestCase):
                 runtime.scheduler_config.max_num_seqs = limit
                 with self.assertRaisesRegex(ValueError, "max_num_seqs"):
                     validate(cfg, runtime)
+            cfg.amtb_fixed_budget = None
+            with self.assertRaisesRegex(ValueError, "calibrated profile"):
+                validate(cfg, runtime)
+            cfg.amtb_fixed_budget, cfg.amtb_calibration_profile = 15, {}
+            with self.assertRaisesRegex(ValueError, "without a fixed action"):
+                validate(cfg, runtime)
+            cfg.amtb_calibration_profile, cfg.amtb_fixed_budget = None, None
             cfg.amtb_profile, runtime.scheduler_config.max_num_seqs = "finite8_15_32_v1", 4
             with self.assertRaisesRegex(ValueError, "max_num_seqs"):
                 validate(cfg, runtime)

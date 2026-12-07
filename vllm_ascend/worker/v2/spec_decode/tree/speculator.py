@@ -17,9 +17,11 @@ from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import (
     AdaptiveTreeBudget,
     ContinuousTreeBudget,
 )
+from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import BudgetProfile, megatree_capabilities
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
+from vllm_ascend.worker.v2.spec_decode.tree.runtime_profile import discover_deployment_identity
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 
 logger = init_logger("vllm." + __name__)
@@ -46,6 +48,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
                 else AdaptiveTreeBudget(tree_cfg.amtb_profile)
             )
         self.tree_draft_tokens_handler = None
+        self.calibration_identity = None
+        self.calibration_identity_error = None
         self.budget = tree_cfg.budget
         self.candidate_size = tree_cfg.candidate_size
         self.tree_shape = TreeShape(self.num_speculative_steps, self.budget)
@@ -152,8 +156,25 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             target_attn_groups,
         )
         self.supports_decode_metadata_update = False
-        if isinstance(self.adaptive_budget, ContinuousTreeBudget):
-            self.adaptive_budget.configure_capacity(kv_cache_config.num_blocks)
+        if self.tree_config.amtb_profile == CONTINUOUS_PROFILE:
+            if isinstance(self.adaptive_budget, ContinuousTreeBudget):
+                self.adaptive_budget.configure_capacity(kv_cache_config.num_blocks)
+                self.adaptive_budget.hard_budget_limit = self.tree_config.amtb_max_budget or self.budget
+            try:
+                self.calibration_identity = discover_deployment_identity(self.vllm_config, kv_cache_config, self.device)
+            except (OSError, ValueError, RuntimeError) as error:
+                self.calibration_identity_error = str(error)
+                if self.tree_config.amtb_calibration_profile is not None:
+                    raise ValueError(
+                        "Cannot verify the calibration deployment identity; keep a fresh native OFF engine"
+                    ) from error
+                logger.warning("Continuous calibration identity unavailable: %s", error)
+            if self.tree_config.amtb_calibration_profile is not None:
+                self.adaptive_budget.profile = BudgetProfile.from_dict(
+                    self.tree_config.amtb_calibration_profile,
+                    self.calibration_identity,
+                    megatree_capabilities(self.budget),
+                )
 
     def propose(
         self,

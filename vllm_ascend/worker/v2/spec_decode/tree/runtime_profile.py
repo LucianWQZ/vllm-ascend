@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Discover a deployment identity once, before an AMTB service becomes ready.
+
+This verifies the currently implemented TP2/SIO MegaTree lane. It neither
+hashes large weights nor infers online load from a cached hardware snapshot.
+File and topology reads belong to deployment preparation, never a proposal.
+"""
+
+import hashlib
+import importlib
+import json
+import os
+import platform
+import re
+import subprocess
+from pathlib import Path
+
+WORKLOAD_SCOPE = "csv-columnmap-v1"
+
+
+def source_digest(paths) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        content = Path(path).read_bytes()
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def validate_sio_topology(text: str, visible: str, tp: int) -> str:
+    """Validate the actual selected pair; physical pair IDs are not a profile key."""
+    if tp != 2 or not isinstance(visible, str):
+        raise ValueError("Calibrated AMTB currently requires an explicit TP2 pair")
+    fields = visible.split(",")
+    if len(fields) != tp or any(not value.strip().isdigit() for value in fields):
+        raise ValueError("ASCEND_RT_VISIBLE_DEVICES must identify exactly two physical chips")
+    pair = tuple(int(value.strip()) for value in fields)
+    if len(set(pair)) != tp:
+        raise ValueError("TP2 physical chips must differ")
+    lines = [line.split() for line in text.splitlines() if line.strip()]
+    header = next((line for line in lines if all(re.fullmatch(r"Phy-ID\d+", cell) for cell in line)), None)
+    if header is None:
+        raise ValueError("Cannot identify the physical topology header")
+    columns = {int(cell.removeprefix("Phy-ID")): index for index, cell in enumerate(header)}
+    rows = {
+        int(line[0].removeprefix("Phy-ID")): line[1:]
+        for line in lines
+        if len(line) == len(header) + 1 and re.fullmatch(r"Phy-ID\d+", line[0])
+    }
+    try:
+        if any(rows[left][columns[right]] != "SIO" for left, right in (pair, pair[::-1])):
+            raise ValueError("The selected TP2 chips do not have a bidirectional SIO link")
+    except (KeyError, IndexError) as error:
+        raise ValueError("Selected physical chips are absent from the actual topology") from error
+    return "tp2-local-SIO"
+
+
+def _model_identity(config) -> str:
+    payload = {
+        "model": config.model,
+        "revision": config.revision,
+        "config": config.hf_config.to_dict(),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
+    return "configured-model-sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def _cann_version() -> str:
+    root = Path(os.environ.get("ASCEND_HOME_PATH", "/usr/local/Ascend/ascend-toolkit/latest"))
+    info = root / (platform.machine() + "-linux") / "ascend_toolkit_install.info"
+    values = dict(line.split("=", 1) for line in info.read_text().splitlines() if "=" in line)
+    if not values.get("version") or not values.get("innerversion"):
+        raise ValueError("The actual CANN installation has no complete version identity")
+    return values["version"] + "/" + values["innerversion"]
+
+
+def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
+    # Worker-isolated imports: no SDK initialization in the host-only parser.
+    import torch
+    import torch_npu
+    import triton
+    import vllm
+
+    config = vllm_config
+    tree = Path(__file__).resolve().parent
+    ascend_root = tree.parents[3]
+    backend_files = (
+        tree / "adaptive_budget.py",
+        tree / "calibration_profile.py",
+        tree / "runtime_profile.py",
+        tree / "mega_tree_builder.py",
+        tree / "speculator.py",
+        tree / "draft_tokens.py",
+        ascend_root / "core/amtb_reservation.py",
+        ascend_root / "core/tree_scheduler.py",
+        ascend_root / "core/tree_prefill.py",
+        ascend_root / "worker/v2/model_runner.py",
+        ascend_root / "ops/triton/spec_decode/tree/adaptive_tree.py",
+        ascend_root / "attention/attention_v1.py",
+    )
+    core_modules = (
+        "vllm.v1.core.sched.scheduler",
+        "vllm.v1.core.kv_cache_manager",
+        "vllm.v1.core.single_type_kv_cache_manager",
+        "vllm.v1.core.kv_cache_coordinator",
+        "vllm.v1.worker.gpu.model_runner",
+    )
+    try:
+        topology = subprocess.run(
+            ["npu-smi", "info", "-t", "topo"], capture_output=True, text=True, timeout=15, check=True
+        ).stdout
+    except subprocess.SubprocessError as error:
+        raise ValueError("Cannot read the actual NPU topology at deployment") from error
+    tp = config.parallel_config.tensor_parallel_size
+    from vllm_ascend.ascend_config import get_tree_spec_config
+
+    tree_config = get_tree_spec_config(config)
+    return {
+        "target": _model_identity(config.model_config),
+        "draft": _model_identity(config.speculative_config.draft_model_config),
+        "backend_revision": source_digest(backend_files),
+        "device_type": torch.npu.get_device_name(device),
+        "topology": validate_sio_topology(topology, os.environ.get("ASCEND_RT_VISIBLE_DEVICES", ""), tp),
+        "tp": tp,
+        "dtype": str(config.model_config.dtype),
+        "attention_backend": "ascend-native-fia-gdn",
+        "execution_mode": "eager-synchronous-isolated-complete-prefill",
+        "runtime_versions": {
+            "torch": str(torch.__version__),
+            "torch_npu": str(torch_npu.__version__),
+            "triton": str(triton.__version__),
+            "vllm": str(vllm.__version__),
+            "cann": _cann_version(),
+            "native_execution_sha256": source_digest(importlib.import_module(name).__file__ for name in core_modules),
+        },
+        "resource_limits": {
+            "max_tree_budget": tree_config.amtb_max_budget or tree_config.budget,
+            "max_model_len": config.model_config.max_model_len,
+            "max_num_seqs": config.scheduler_config.max_num_seqs,
+            "num_blocks": kv_cache_config.num_blocks,
+        },
+        "workload": WORKLOAD_SCOPE,
+    }

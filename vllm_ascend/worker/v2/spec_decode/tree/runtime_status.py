@@ -74,6 +74,8 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         device=str(worker.device),
         amtb=config.amtb,
         profile=config.amtb_profile,
+        calibration_identity=getattr(spec, "calibration_identity", None),
+        calibration_identity_error=getattr(spec, "calibration_identity_error", None),
         physical_capacity=spec.budget,
         native_state_slots=spec.budget + 1,
         H=spec.num_speculative_steps,
@@ -96,7 +98,11 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
             None
             if controller is None or not hasattr(controller, "joined_prefills")
             else dict(
-                fixed_budget=controller.fixed_budget,
+                fixed_budget=controller.fixed_budget if controller.profile is None else None,
+                selection_basis="explicit-decode-preference"
+                if controller.profile is None
+                else controller.profile.selection_basis,
+                hard_budget_limit=controller.hard_budget_limit,
                 joined_prefills=controller.joined_prefills,
                 slot_reuses=controller.slot_reuses,
                 capacity_fallbacks=controller.capacity_fallbacks,

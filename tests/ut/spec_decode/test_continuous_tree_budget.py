@@ -3,9 +3,12 @@
 """Continuous lifecycle host invariants; model equivalence is tested separately."""
 
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,6 +23,8 @@ def load(name, path):
 
 budget = load("_continuous_budget_cpu", ROOT / "vllm_ascend/worker/v2/spec_decode/tree/adaptive_budget.py")
 previous = load("_continuous_budget_fixture", ROOT / "tests/ut/spec_decode/test_adaptive_tree_budget.py")
+runtime = load("_continuous_runtime_profile", ROOT / "vllm_ascend/worker/v2/spec_decode/tree/runtime_profile.py")
+calibration = load("_continuous_calibration", ROOT / "vllm_ascend/worker/v2/spec_decode/tree/calibration_profile.py")
 stock = load("_continuous_reservation_fixture", ROOT / "tests/ut/core/test_amtb_reservation.py")
 
 
@@ -118,6 +123,95 @@ class TestContinuousTreeBudget(unittest.TestCase):
         self.assertTrue(all(call[1][10] == 15 and call[1][18] == 48 for call in chain.kernel.calls))
         self.assertEqual(chain.speculator.adaptive_budget.slot_reuses, 1)
         self.assertEqual(set(chain.scheduler.requests["long"].spec_token_ids), {-1})
+
+
+class TestRuntimeProfileIdentity(unittest.TestCase):
+    def test_physical_pair_requires_actual_bidirectional_sio(self):
+        topology = "Phy-ID12 Phy-ID13\nPhy-ID12 X SIO\nPhy-ID13 SIO X\n"
+        self.assertEqual(runtime.validate_sio_topology(topology, "12,13", 2), "tp2-local-SIO")
+        for text, visible, tp in (
+            (topology.replace("SIO", "HCCS_SW", 1), "12,13", 2),
+            (topology, "14,15", 2),
+            (topology, "12,12", 2),
+            (topology, "12,13", 4),
+        ):
+            with self.assertRaises(ValueError):
+                runtime.validate_sio_topology(text, visible, tp)
+
+    def test_actual_identity_does_not_depend_on_the_measured_action(self):
+        fake_config = ModuleType("vllm_ascend.ascend_config")
+        tree_config = SimpleNamespace(amtb_max_budget=48, budget=48)
+        fake_config.get_tree_spec_config = lambda config: tree_config
+        model = lambda name: SimpleNamespace(
+            model=name, revision=None, hf_config=SimpleNamespace(to_dict=lambda: {"architecture": "qwen"})
+        )
+        config = SimpleNamespace(
+            model_config=model("target"),
+            speculative_config=SimpleNamespace(draft_model_config=model("draft")),
+            parallel_config=SimpleNamespace(tensor_parallel_size=2),
+            scheduler_config=SimpleNamespace(max_num_seqs=4),
+        )
+        config.model_config.dtype, config.model_config.max_model_len = "bfloat16", 2048
+        modules = {"vllm_ascend.ascend_config": fake_config}
+        for name in ("torch", "torch_npu", "triton", "vllm"):
+            module = ModuleType(name)
+            module.__version__ = "actual-version"
+            modules[name] = module
+        modules["torch"].npu = SimpleNamespace(get_device_name=lambda device: "Ascend910_9382")
+        for name in (
+            "vllm.v1.core.sched.scheduler",
+            "vllm.v1.core.kv_cache_manager",
+            "vllm.v1.core.single_type_kv_cache_manager",
+            "vllm.v1.core.kv_cache_coordinator",
+            "vllm.v1.worker.gpu.model_runner",
+        ):
+            modules[name] = SimpleNamespace(__file__=runtime.__file__)
+        topology = "Phy-ID14 Phy-ID15\nPhy-ID14 X SIO\nPhy-ID15 SIO X\n"
+        with (
+            patch.dict(sys.modules, modules),
+            patch.dict(runtime.os.environ, {"ASCEND_RT_VISIBLE_DEVICES": "14,15"}),
+            patch.object(runtime.subprocess, "run", return_value=SimpleNamespace(stdout=topology)) as probe,
+            patch.object(runtime, "_cann_version", return_value="9.1.0/actual-build"),
+        ):
+            identity = runtime.discover_deployment_identity(config, SimpleNamespace(num_blocks=2025), "npu:0")
+            self.assertEqual(
+                identity["resource_limits"],
+                dict(max_tree_budget=48, max_model_len=2048, max_num_seqs=4, num_blocks=2025),
+            )
+            self.assertNotIn("fixed_budget", json.dumps(identity))
+            self.assertEqual(probe.call_count, 1)
+            changed = runtime.discover_deployment_identity(config, SimpleNamespace(num_blocks=1409), "npu:0")
+            self.assertNotEqual(changed, identity)
+            config.model_config.model = "another-target"
+            self.assertNotEqual(
+                runtime.discover_deployment_identity(config, SimpleNamespace(num_blocks=2025), "npu:0")["target"],
+                identity["target"],
+            )
+
+    def test_profile_is_cached_then_online_reads_only_host_state(self):
+        controller = budget.ContinuousTreeBudget()
+        controller.configure_capacity(2025)
+        caps = calibration.megatree_capabilities(48)
+        previous_cal = load(
+            "_continuous_profile_fixture", ROOT / "tests/ut/spec_decode/test_tree_budget_calibration.py"
+        )
+        # The profile's own tests exercise independent identity rejection; here
+        # use its fixture to exercise the production lifecycle's cached lookup.
+        identity = previous_cal.identity()
+        band = calibration.LoadBand("small", 1, 4, 2048)
+        measurements = [
+            calibration.BudgetMeasurement("small", n, "frozen-same-request", wall, 160, 1, 1, True, 1, n, 48)
+            for n, wall in ((15, 2.0), (32, 1.0))
+        ]
+        controller.profile, _ = calibration.calibrate_profile(identity, caps, (band,), measurements, fallback_budget=15)
+        current = previous.batch({"long": 0}, prefill=True)
+        current.seq_lens_np = [32]
+        self_test = TestContinuousTreeBudget()
+        self.assertEqual(self_test.publish(controller, current, {"long": 0}).budget, 15)
+        decode = previous.batch({"long": 0})
+        decode.seq_lens_np = [64]
+        with patch.object(runtime.subprocess, "run", side_effect=AssertionError("No online topology read")):
+            self.assertEqual(self_test.publish(controller, decode, {"long": 0}, ("long",)).budget, 32)
 
 
 class TestContinuousReservations(unittest.TestCase):

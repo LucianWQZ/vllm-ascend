@@ -203,6 +203,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self._live_peaks: dict[str, int] = {}
         self._total_blocks: int | None = None
         self.profile = None
+        self.hard_budget_limit = STORAGE_CAPACITY
         self.target_budget_histogram: dict[str, int] = {}
         self.capacity_fallbacks = 0
         self.last_consumed: tuple[tuple[str, int, int, int, int], ...] = ()
@@ -312,7 +313,8 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         return tuple(
             n
             for n in (15, 32, 48)
-            if sum(10 * (max(peak, n if req in selected else 0) + 1) + 16 for req, peak in self._live_peaks.items())
+            if n <= self.hard_budget_limit
+            and sum(10 * (max(peak, n if req in selected else 0) + 1) + 16 for req, peak in self._live_peaks.items())
             <= self._total_blocks - 1
         )
 
