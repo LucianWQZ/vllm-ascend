@@ -204,6 +204,30 @@ def service_result(service, rows, eos, reference, capacity, adaptive, *, window_
     return summary, signatures
 
 
+def reclaim_policy(raw, identity):
+    """Validate policy differences before comparing shared physical resources."""
+    limits, args = identity["resource_limits"], raw["args"]
+    if "live_reclaim_enabled" not in limits:
+        return None
+    enabled = limits["live_reclaim_enabled"]
+    require(type(enabled) is bool, "Reclaim identity enable must be a bool")
+    fixed, profile = args.get("fixed_budget"), args.get("calibration_profile")
+    require(not (fixed is not None and profile), "Fixed and profile controls conflict")
+    require(args["amtb"] == "ON" or not enabled, "Native OFF cannot enable reclaim")
+    require(not enabled or profile or fixed is not None, "Enabled reclaim needs a profile or fixed calibration")
+    control = "auto" if enabled and profile else "fixed_calibration" if enabled else "disabled"
+    for worker in raw["loaded_worker_identity"]:
+        require(
+            type(worker.get("live_reclaim_enabled")) is bool
+            and worker["live_reclaim_enabled"] is enabled
+            and worker.get("live_reclaim_control_mode") == control,
+            "Worker reclaim enable/control mode is missing, invalid or inconsistent",
+        )
+        if args["amtb"] == "ON":
+            require(worker["continuous_lifecycle"].get("fixed_budget") == fixed, "Worker fixed/profile action differs")
+    return dict(enabled=enabled, control_mode=control)
+
+
 def load_arm(path, mode, input_root, reference):
     raw = common.read(path)
     require(
@@ -212,6 +236,7 @@ def load_arm(path, mode, input_root, reference):
     )
     require(raw.get("execution_mode", "tree") == "tree", "Target-only is a separate reference")
     identity, args = calibration.actual_identity(raw), raw["args"]
+    reclaim = reclaim_policy(raw, identity)
     limits = identity["resource_limits"]
     require(
         args.get("num_gpu_blocks") is None or limits.get("num_blocks") == args["num_gpu_blocks"],
@@ -319,6 +344,7 @@ def load_arm(path, mode, input_root, reference):
         action_configuration={
             k: args.get(k) for k in ("tree_backend", "fixed_budget", "calibration_profile", "hard_budget_cap")
         },
+        reclaim_policy=reclaim,
     )
 
 
@@ -349,7 +375,9 @@ def compare(reference_paths, candidate_paths, input_root=None):
             identity = arm["identity"]
             same = {k: v for k, v in identity.items() if k != "resource_limits"}
             resources = {
-                k: v for k, v in identity["resource_limits"].items() if k not in ("num_blocks", "max_tree_budget")
+                k: v
+                for k, v in identity["resource_limits"].items()
+                if k not in ("num_blocks", "max_tree_budget", "live_reclaim_enabled")
             }
             sources = {k: v for k, v in arm["sources"].items() if k != "files"}
             sources["sha256"] = sorted(r["sha256"] for r in arm["sources"]["files"])

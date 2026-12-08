@@ -352,3 +352,34 @@ class TestCompareContinuous(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_reclaim_identity_requires_explicit_actual_worker_policy():
+    identity = dict(resource_limits=dict(live_reclaim_enabled=True))
+    raw = dict(
+        args=dict(amtb="ON", fixed_budget=None, calibration_profile="frozen-profile.json"),
+        loaded_worker_identity=[
+            dict(
+                live_reclaim_enabled=True,
+                live_reclaim_control_mode="auto",
+                continuous_lifecycle=dict(fixed_budget=None),
+            )
+        ],
+    )
+    assert C.reclaim_policy(raw, identity) == dict(enabled=True, control_mode="auto")
+    for key in ("live_reclaim_enabled", "live_reclaim_control_mode"):
+        invalid = copy.deepcopy(raw)
+        del invalid["loaded_worker_identity"][0][key]
+        try:
+            C.reclaim_policy(invalid, identity)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Missing worker policy field accepted")
+    identity["resource_limits"]["live_reclaim_enabled"] = 0
+    try:
+        C.reclaim_policy(raw, identity)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Non-bool identity accepted")
