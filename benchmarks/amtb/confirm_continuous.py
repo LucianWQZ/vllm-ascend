@@ -294,6 +294,7 @@ def populations(public):
 
 def make_commands(contract, units, actions, aliases, python, runner):
     runtime, commands, entries = contract["runtime"], [], []
+    customer_cap = runtime["hard_budget_cap"]
     for unit in units:
         index, directory = unit["unit"], unit["directory"]
         for batch, window in (("full_set", None), ("window20s", 20)):
@@ -333,6 +334,8 @@ def make_commands(contract, units, actions, aliases, python, runner):
                         repeats=1,
                         injection_window=window,
                     )
+                    effective_cap = None if customer_cap is None else min(customer_cap, actions[role]["native_budget"])
+                    args["hard_budget_cap"] = effective_cap
                     argv = [python, runner]
                     for key, value in args.items():
                         if value is None or value is False:
@@ -347,6 +350,8 @@ def make_commands(contract, units, actions, aliases, python, runner):
                             batch=batch,
                             repeat=repeat,
                             role=role,
+                            customer_hard_budget_cap=customer_cap,
+                            effective_hard_budget_cap=effective_cap,
                             argv=argv,
                             expected_args=args,
                             directory=output,

@@ -253,6 +253,13 @@ fixed24 keeps C48 and a fixed decode preference with legal prefill/capacity
 fallback; native24 is OFF/C24. Only a truly identical best-native/reference may
 explicitly reuse data with `"best_native_fixed":{"same_as":"reference"}`.
 
+The contract keeps the customer's `runtime.hard_budget_cap`. Each generated job
+records that value and passes an effective cap of `min(customer cap, physical C)`
+to its runner; `null` remains unset. With customer cap48, native15/24/32/48 receive
+caps15/24/32/48, while ON retains C48 and cap48. A native action above the customer
+cap is rejected, so customer cap24 cannot run native32/48. ON may retain C48 with
+cap24 when its own calibration profile matches that limit.
+
 ```bash
 python benchmarks/amtb/confirm_continuous.py
 python benchmarks/amtb/confirm_continuous.py --prepare --contract study.json --output study --python /path/to/qualified/python

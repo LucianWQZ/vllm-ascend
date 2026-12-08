@@ -223,6 +223,8 @@ class ConfirmationTests(unittest.TestCase):
             sources={name: dict(root=root, **snapshot) for name, root in (("ascend", "."), ("core", "core-fixture"))},
         )
         config["runtime"]["gpu_memory_utilization"] = 0.85
+        config["runtime"]["hard_budget_cap"] = 48
+        config["actions"]["best_native_fixed"]["native_budget"] = 15
         calibrated["identity"].update(tp=2, dtype="torch.bfloat16")
         calibrated["identity"]["resource_limits"].update(max_model_len=2048, max_num_seqs=8)
         memory = {profile_path: confirmation.encoded(calibrated)}
@@ -260,6 +262,10 @@ class ConfirmationTests(unittest.TestCase):
         ):
             result = confirmation.prepare(config_path, output, "fixture-python")
             self.assertEqual((result["logical_arm_positions"], result["engine_invocations"]), (96, 96))
+            jobs = json.loads(memory[output / "commands.json"])
+            native = next(job for job in jobs if job["role"] == "best_native_fixed")
+            self.assertEqual(native["expected_args"]["hard_budget_cap"], 15)
+            self.assertEqual(native["customer_hard_budget_cap"], 48)
             manifest = confirmation.check_suite(output)
             self.assertEqual(len(manifest["units"]), 6)
             self.assertEqual(public.make_requests.call_count, 12)
@@ -288,6 +294,68 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(actions["reference"]["native_budget"], 32)
         config["runtime"]["hard_budget_cap"] = 24
         with self.assertRaisesRegex(ValueError, "hard cap"):
+            confirmation.validate_actions(config, profile(), BACKEND)
+
+    def test_customer48_generates_runnable_caps_for_each_native_capacity_and_on48(self):
+        for budget in (15, 24, 32, 48):
+            with self.subTest(native_budget=budget):
+                config = contract()
+                config["runtime"]["hard_budget_cap"] = 48
+                for role in ("reference", "best_native_fixed"):
+                    config["actions"][role]["native_budget"] = budget
+                original = copy.deepcopy(config)
+                actions, aliases = confirmation.validate_actions(config, profile(), BACKEND)
+                jobs, _ = confirmation.make_commands(config, units(), actions, aliases, "python3", "runner.py")
+                self.assertEqual(config, original)
+                for job in jobs:
+                    expected = budget if job["role"] in ("reference", "best_native_fixed") else 48
+                    self.assertEqual(job["customer_hard_budget_cap"], 48)
+                    self.assertEqual(job["effective_hard_budget_cap"], expected)
+                    self.assertEqual(job["expected_args"]["hard_budget_cap"], expected)
+                    self.assertLessEqual(expected, job["expected_args"]["native_budget"])
+                    self.assertEqual(job["argv"][job["argv"].index("--hard-budget-cap") + 1], str(expected))
+                    self.assertNotIn("customer_hard_budget_cap", job["expected_args"])
+                    self.assertNotIn("effective_hard_budget_cap", job["expected_args"])
+
+    def test_absent_customer_cap_remains_absent_in_every_runner(self):
+        jobs, _ = commands()
+        for job in jobs:
+            self.assertIsNone(job["customer_hard_budget_cap"])
+            self.assertIsNone(job["effective_hard_budget_cap"])
+            self.assertIsNone(job["expected_args"]["hard_budget_cap"])
+            self.assertNotIn("--hard-budget-cap", job["argv"])
+
+    def test_customer24_caps_on48_and_keeps_legal_native_actions(self):
+        config = contract()
+        config["runtime"]["hard_budget_cap"] = 24
+        config["actions"]["reference"]["native_budget"] = 24
+        config["actions"]["best_native_fixed"]["native_budget"] = 15
+        calibrated = profile()
+        calibrated["identity"]["resource_limits"]["max_tree_budget"] = 24
+        actions, aliases = confirmation.validate_actions(config, calibrated, BACKEND)
+        jobs, _ = confirmation.make_commands(config, units(), actions, aliases, "python3", "runner.py")
+        for job in jobs:
+            self.assertEqual(job["customer_hard_budget_cap"], 24)
+            self.assertEqual(job["effective_hard_budget_cap"], 15 if job["role"] == "best_native_fixed" else 24)
+            self.assertLessEqual(job["expected_args"]["hard_budget_cap"], 24)
+            if job["role"] in ("candidate", "auto_selected_fixed"):
+                self.assertEqual(job["expected_args"]["native_budget"], 48)
+
+    def test_customer24_rejects_native32_or48_and_auto_fixed32(self):
+        for role in ("reference", "best_native_fixed"):
+            for budget in (32, 48):
+                with self.subTest(role=role, native_budget=budget):
+                    config = contract()
+                    config["runtime"]["hard_budget_cap"] = 24
+                    config["actions"]["reference"]["native_budget"] = 24
+                    config["actions"][role]["native_budget"] = budget
+                    with self.assertRaisesRegex(ValueError, "Native OFF exceeds"):
+                        confirmation.validate_actions(config, profile(), BACKEND)
+        config = contract()
+        config["runtime"]["hard_budget_cap"] = 24
+        config["actions"]["reference"]["native_budget"] = 24
+        config["actions"]["auto_selected_fixed"]["fixed_budget"] = 32
+        with self.assertRaisesRegex(ValueError, "measured legal"):
             confirmation.validate_actions(config, profile(), BACKEND)
 
     def test_commands_reverse_separate_windows_and_distinguish_both_fixed24_actions(self):
