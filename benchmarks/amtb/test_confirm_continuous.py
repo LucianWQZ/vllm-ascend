@@ -220,13 +220,34 @@ class ConfirmationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "oracles disagree"):
             confirmation.populations(public)
 
-    def test_prepare_and_check_use_fresh_memory_files_and_bind_profile_and_source(self):
-        # Exercise the complete writer/checker without files or public seed draws.
+    def test_prepare_and_check_use_real_backend_loader_and_bind_profile_and_source(self):
+        # Exercise the real loader and complete writer/checker without files or
+        # public seed draws. Repeated loads create distinct dataclass types.
         base = Path(confirmation.__file__).resolve().parents[2]
         config_path, profile_path = base / "fixture-contract.json", base / "fixture-profile.json"
         output = base / "CPU_FIXTURE_ONLY_NO_FILES"
         snapshot = dict(commit="fixture-commit", tracked_dirty=[], dirty_sha256={})
-        config, calibrated = contract(), profile()
+        config = contract()
+        continuous = confirmation.public_modules()[1]
+        calibration = continuous.backend_module()
+        fixture_identity = dict.fromkeys(calibration.IDENTITY_FIELDS, "fixture")
+        fixture_identity.update(
+            tp=2,
+            dtype="torch.bfloat16",
+            runtime_versions={"torch": "fixture"},
+            resource_limits=dict(max_model_len=2048, max_num_seqs=8, max_tree_budget=48, num_blocks=2176),
+        )
+        calibrated, _ = calibration.calibrate_profile(
+            fixture_identity,
+            calibration.tree_backend("megatree").capabilities(48),
+            [calibration.LoadBand("all", 1, 8, 2048)],
+            [
+                calibration.BudgetMeasurement("all", budget, "fixture", 1.0, 100, 8, 8, True, 8, budget, 48)
+                for budget in (15, 24)
+            ],
+            fallback_budget=15,
+        )
+        calibrated = calibrated.to_dict()
         config.update(
             schema="continuous-confirmation-contract-v1",
             protocol=confirmation.protocol(),
@@ -235,15 +256,11 @@ class ConfirmationTests(unittest.TestCase):
         config["runtime"]["gpu_memory_utilization"] = 0.85
         config["runtime"]["hard_budget_cap"] = 48
         config["actions"]["best_native_fixed"]["native_budget"] = 15
-        calibrated["identity"].update(tp=2, dtype="torch.bfloat16")
-        calibrated["identity"]["resource_limits"].update(max_model_len=2048, max_num_seqs=8)
         memory = {profile_path: confirmation.encoded(calibrated)}
         config["profile"] = dict(path=profile_path.name, sha256=hashlib.sha256(memory[profile_path]).hexdigest())
         memory[config_path] = confirmation.encoded(config)
         public = fixture_public()
         public.columnmap.PROVENANCE = {"fixture": True}
-        module = SimpleNamespace(tree_backend=lambda _: BACKEND, BudgetProfile=SimpleNamespace(from_dict=Mock()))
-        continuous = SimpleNamespace(backend_module=lambda: module)
 
         class Buffer(io.BytesIO):
             def __init__(self, path):

@@ -74,6 +74,11 @@ The interface accepts `max_num_seqs` in 1..8; the calibrated deployments use
 qualify every possible request-limit deployment. Graph execution, cancellation, other checkpoints,
 hardware and backends are unqualified.
 
+Context2048 is a deployment limit. The seen calibration/DEV prompts span actual
+rendered input lengths of 265–785 and complete output lengths of 79–606 including EOS;
+per-Target-step context ranges were not recorded. See the
+[measured calibration scope](adaptive_tree_budget_calibration.md#completed-calibration-and-current-scope).
+
 The quantities are distinct:
 
 | Quantity | Meaning in this implementation |

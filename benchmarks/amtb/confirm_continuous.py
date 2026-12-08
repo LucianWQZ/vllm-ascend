@@ -398,8 +398,9 @@ def prepare(contract_path, output, python):
     require(digest(profile_path) == contract["profile"]["sha256"], "Frozen profile bytes changed")
     profile = read(profile_path)
     public, continuous, _ = public_modules()
-    backend = continuous.backend_module().tree_backend(runtime["tree_backend"])
-    continuous.backend_module().BudgetProfile.from_dict(
+    calibration = continuous.backend_module()
+    backend = calibration.tree_backend(runtime["tree_backend"])
+    calibration.BudgetProfile.from_dict(
         profile, profile["identity"], backend.capabilities(profile["capabilities"]["storage_capacity"])
     )
     limits = profile["identity"]["resource_limits"]

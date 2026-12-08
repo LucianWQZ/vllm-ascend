@@ -208,6 +208,14 @@ seen CSV requests; these are calibration results, not independent ON/OFF gain
 confirmation. The low/mid/high proposal-R bands are 1/2–4/5–8 for the main
 condition and 1/2/3–4 for the second condition.
 
+Those 16 distinct prompts have 265–785 actual rendered input tokens and 79–606
+complete returned tokens, including one terminal EOS each. Counted output
+excludes EOS: 78–605 per request and 5423 per service. The deployment context
+limit is 2048; these samples do not cover every context up to that limit. Normal
+run evidence does not retain per-Target-step context or sequence lengths, so
+that range is unknown. Client input plus complete output is 344–1391 tokens;
+this derived length must not be substituted for measured Target context.
+
 | Condition | Resource limits | Uniform N at low/mid/high load | Automatic fixed N | Complete collector wall | Accelerator chip-seconds | Profile size |
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | Main | maxseq 8, 2176 blocks, cap 48 | 48/32/15 | 32 | 1932.803 s | 3863.106 | 7208 B |
