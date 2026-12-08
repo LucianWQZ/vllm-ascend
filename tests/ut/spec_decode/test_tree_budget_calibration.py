@@ -227,6 +227,77 @@ class TestDeploymentIdentity(unittest.TestCase):
         cls.runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.runtime)
 
+    def test_runtime_environment_changes_invalidate_profile_without_hot_reads(self):
+        with patch.dict(os.environ, {}, clear=True):
+            baseline = self.runtime._execution_environment()
+        self.assertTrue(all(value == "default" for value in baseline.values()))
+        with patch.dict(os.environ, {"UNRELATED_CPU_TEST_SETTING": "changed"}, clear=True):
+            self.assertEqual(self.runtime._execution_environment(), baseline)
+        configured = identity()
+        configured["runtime_versions"].update(baseline)
+        bands, rows = fixtures()
+        profile, _ = C.calibrate_profile(configured, C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+        C.BudgetProfile.from_dict(profile.to_dict(), configured, profile.capabilities)
+        for name, value in (
+            ("HCCL_OP_EXPANSION_MODE", "AICPU_CacheDisable"),
+            ("HCCL_DETERMINISTIC", "true"),
+            ("LCCL_DETERMINISTIC", "1"),
+            ("HCCL_BUFFSIZE", "1024"),
+            ("HCCL_ALGO", "allreduce=level0:NA;level1:ring"),
+            ("OMP_NUM_THREADS", "4"),
+            ("FLA_USE_FAST_OPS", "1"),
+        ):
+            with self.subTest(name=name), patch.dict(os.environ, {name: value}, clear=True):
+                actual = copy.deepcopy(configured)
+                actual["runtime_versions"].update(self.runtime._execution_environment())
+                with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                    C.BudgetProfile.from_dict(profile.to_dict(), actual, profile.capabilities)
+                measured, _ = C.calibrate_profile(actual, C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+                C.BudgetProfile.from_dict(measured.to_dict(), actual, measured.capabilities)
+                with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                    C.BudgetProfile.from_dict(measured.to_dict(), configured, measured.capabilities)
+        for explicit in ("", "default"):
+            with patch.dict(os.environ, {"HCCL_OP_EXPANSION_MODE": explicit}, clear=True):
+                self.assertNotEqual(self.runtime._execution_environment(), baseline)
+        with patch.object(self.runtime, "_execution_environment", side_effect=AssertionError("Hot env read")):
+            self.assertEqual(profile.choose(4, False, 512, (15, 32)), 32)
+
+    def test_actual_deployment_discovery_includes_environment_snapshot(self):
+        tree_config = SimpleNamespace(amtb_max_budget=None, budget=48, amtb_live_reclaim=False)
+        config = SimpleNamespace(
+            model_config=SimpleNamespace(dtype="bfloat16", max_model_len=2048),
+            speculative_config=SimpleNamespace(draft_model_config=object()),
+            parallel_config=SimpleNamespace(tensor_parallel_size=2),
+            scheduler_config=SimpleNamespace(max_num_seqs=8),
+        )
+        modules = {
+            "torch": SimpleNamespace(__version__="cpu", npu=SimpleNamespace(get_device_name=lambda _: "cpu")),
+            "torch_npu": SimpleNamespace(__version__="cpu"),
+            "triton": SimpleNamespace(__version__="cpu"),
+            "vllm": SimpleNamespace(__version__="cpu", __file__=str(_ROOT / "vllm/__init__.py")),
+            "vllm_ascend.ascend_config": SimpleNamespace(get_tree_spec_config=lambda _: tree_config),
+        }
+        topology = "Phy-ID0 Phy-ID1\nPhy-ID0 X SIO\nPhy-ID1 SIO X\n"
+        with (
+            patch.dict(sys.modules, modules),
+            patch.dict(
+                os.environ,
+                {"ASCEND_RT_VISIBLE_DEVICES": "0,1", "HCCL_OP_EXPANSION_MODE": "AICPU_CacheDisable"},
+                clear=True,
+            ),
+            patch.object(self.runtime, "_model_identity", return_value="cpu-model"),
+            patch.object(self.runtime, "_cann_version", return_value="cpu-cann"),
+            patch.object(self.runtime, "source_digest", return_value="cpu-digest") as digest,
+            patch.object(self.runtime.subprocess, "run", return_value=SimpleNamespace(stdout=topology)),
+            patch.object(self.runtime, "_execution_environment", wraps=self.runtime._execution_environment) as snapshot,
+        ):
+            actual = self.runtime.discover_deployment_identity(config, SimpleNamespace(num_blocks=2176), "cpu")
+            snapshot.assert_called_once_with()
+        self.assertEqual(actual["runtime_versions"]["env.HCCL_OP_EXPANSION_MODE"], "set:AICPU_CacheDisable")
+        self.assertEqual(actual["runtime_versions"]["env.FLA_USE_FAST_OPS"], "default")
+        self.assertTrue(any(path.name == "op.py" for path in digest.call_args_list[1].args[0]))
+        C._identity_json(actual)
+
     def test_inventory_covers_production_tree_kernels_and_recurrent_state(self):
         tree = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree"
         paths = self.runtime.backend_source_files(tree)

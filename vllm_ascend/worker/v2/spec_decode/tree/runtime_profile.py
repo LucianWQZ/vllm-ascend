@@ -80,6 +80,30 @@ def _cann_version() -> str:
     return values["version"] + "/" + values["innerversion"]
 
 
+def _execution_environment() -> dict[str, str]:
+    """Snapshot external runtime settings once at worker deployment.
+
+    These existing SDK/kernel/thread controls change communication or execution
+    costs. Preserve their exact configured values; an absent setting delegates
+    to the runtime default, which need not equal a particular explicit value.
+    Settings must remain static for the worker lifetime. This records the
+    configured expansion mode, not an inference about HCCL's selected algorithm.
+    """
+    result = {}
+    for name in (
+        "HCCL_OP_EXPANSION_MODE",
+        "HCCL_DETERMINISTIC",
+        "LCCL_DETERMINISTIC",
+        "HCCL_BUFFSIZE",
+        "HCCL_ALGO",
+        "OMP_NUM_THREADS",
+        "FLA_USE_FAST_OPS",
+    ):
+        value = os.environ.get(name)
+        result["env." + name] = "default" if value is None else "set:" + value
+    return result
+
+
 def backend_source_files(tree: Path) -> tuple[Path, ...]:
     """Bind production tree kernels/state once at startup, never per proposal."""
     ascend_root = tree.parents[3]
@@ -143,6 +167,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "distributed/device_communicators/shm_tensor_arena.py",
             "v1/worker/gpu/spec_decode/utils.py",
             "third_party/flash_linear_attention/ops/fused_recurrent.py",
+            "third_party/flash_linear_attention/ops/op.py",
         )
     )
     try:
@@ -172,6 +197,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "vllm": str(vllm.__version__),
             "cann": _cann_version(),
             "native_execution_sha256": source_digest(core_files),
+            **_execution_environment(),
         },
         "resource_limits": {
             "max_tree_budget": tree_config.amtb_max_budget or tree_config.budget,

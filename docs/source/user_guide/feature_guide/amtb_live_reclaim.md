@@ -17,6 +17,14 @@ The formal automatic-fixed reference uses enable=false and a fixed action; it
 does not run the online controller. Its actual identity and control mode are
 validated separately from the enabled fixed calibration measurements.
 
+Profiles also bind the worker's startup `HCCL_OP_EXPANSION_MODE`,
+`HCCL_DETERMINISTIC`, `LCCL_DETERMINISTIC`, `HCCL_BUFFSIZE`, `HCCL_ALGO`,
+`OMP_NUM_THREADS`, and `FLA_USE_FAST_OPS` settings. Keep these settings fixed
+through calibration and deployment. An absent setting is recorded as `default`;
+an explicit value is recorded with a `set:` prefix, including an empty value.
+Changing a setting requires fresh calibration. The identity records configured
+HCCL expansion, without assuming which algorithm the library actually selected.
+
 Apply `patches/amtb/vllm-c410-live-reclaim-post-step.patch` to the pinned core in
 addition to the existing prefill and calibration-pool patches. These exact core
 files and the registered string worker method are included in profile identity.
