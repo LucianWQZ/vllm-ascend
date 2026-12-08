@@ -56,8 +56,25 @@ def validate_sio_topology(text: str, visible: str, tp: int) -> str:
     return "tp2-local-SIO"
 
 
+def _multimodal_identity(config) -> dict | None:
+    """Bind the actual encoder/input mode once during worker startup."""
+    mm_config = config.multimodal_config
+    if mm_config is None:
+        return None
+
+    from vllm.multimodal import MULTIMODAL_REGISTRY
+
+    info = MULTIMODAL_REGISTRY.get_processing_info(config)
+    return {
+        "language_model_only": mm_config.language_model_only,
+        "effective_limits": dict(sorted(info.allowed_mm_limits.items())),
+        "enable_mm_embeds": mm_config.enable_mm_embeds,
+        "skip_mm_profiling": mm_config.skip_mm_profiling,
+    }
+
+
 def _model_identity(config) -> str:
-    """Bind configured path, revision and HF config, not weight-file contents.
+    """Bind configured assets and multimodal execution, not weight-file contents.
 
     Local deployment assets must remain immutable under this identity. A new
     weight release needs a versioned path or explicit revision and calibration.
@@ -66,6 +83,7 @@ def _model_identity(config) -> str:
         "model": config.model,
         "revision": config.revision,
         "config": config.hf_config.to_dict(),
+        "multimodal": _multimodal_identity(config),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
     return "configured-model-sha256:" + hashlib.sha256(encoded).hexdigest()

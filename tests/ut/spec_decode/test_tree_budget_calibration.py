@@ -348,7 +348,10 @@ class TestDeploymentIdentity(unittest.TestCase):
     def test_configured_model_identity_binds_configuration_and_explicit_revision(self):
         contents = {"architecture": "unit-model", "width": 256}
         model = SimpleNamespace(
-            model="unit-release-directory", revision=None, hf_config=SimpleNamespace(to_dict=lambda: contents)
+            model="unit-release-directory",
+            revision=None,
+            hf_config=SimpleNamespace(to_dict=lambda: contents),
+            multimodal_config=None,
         )
         baseline = self.runtime._model_identity(model)
         self.assertEqual(baseline, self.runtime._model_identity(model))
@@ -357,6 +360,113 @@ class TestDeploymentIdentity(unittest.TestCase):
         model.revision = None
         contents["width"] = 512
         self.assertNotEqual(baseline, self.runtime._model_identity(model))
+
+    def test_actual_multimodal_modes_invalidate_a_retained_profile(self):
+        class MultimodalConfig:
+            language_model_only = False
+            enable_mm_embeds = False
+            skip_mm_profiling = False
+
+            def __init__(self):
+                self.limits = {"image": 2, "video": 1, "unsupported": 17}
+
+            def get_limit_per_prompt(self, modality):
+                return 0 if self.language_model_only else self.limits[modality]
+
+        def processing_info(model):
+            # Match the native provider's effective limit, including its cap.
+            return SimpleNamespace(
+                allowed_mm_limits={
+                    name: min(model.multimodal_config.get_limit_per_prompt(name), maximum)
+                    for name, maximum in (("video", 4), ("image", 8))
+                }
+            )
+
+        target = SimpleNamespace(
+            model="unit-target",
+            revision=None,
+            hf_config=SimpleNamespace(to_dict=lambda: {"architecture": "unit-mm-model"}),
+            multimodal_config=MultimodalConfig(),
+        )
+        draft = copy.deepcopy(target)
+        draft.model = "unit-text-draft"
+        draft.multimodal_config = None
+        registry = SimpleNamespace(get_processing_info=processing_info)
+
+        def deployment(target_model, draft_model):
+            actual = identity()
+            actual["target"] = self.runtime._model_identity(target_model)
+            actual["draft"] = self.runtime._model_identity(draft_model)
+            return actual
+
+        with patch.dict(
+            sys.modules,
+            {"vllm.multimodal": SimpleNamespace(MULTIMODAL_REGISTRY=registry)},
+        ):
+            configured = deployment(target, draft)
+            bands, rows = fixtures()
+            profile, _ = C.calibrate_profile(configured, C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+            C.BudgetProfile.from_dict(
+                profile.to_dict(),
+                deployment(copy.deepcopy(target), draft),
+                profile.capabilities,
+            )
+            for change in (
+                "language_model_only",
+                "image_limit",
+                "video_limit",
+                "enable_mm_embeds",
+                "skip_mm_profiling",
+                "absent",
+                "draft",
+            ):
+                with self.subTest(change=change):
+                    actual_target, actual_draft = (
+                        copy.deepcopy(target),
+                        copy.deepcopy(draft),
+                    )
+                    mm = actual_target.multimodal_config
+                    if change in (
+                        "language_model_only",
+                        "enable_mm_embeds",
+                        "skip_mm_profiling",
+                    ):
+                        setattr(mm, change, True)
+                    elif change in ("image_limit", "video_limit"):
+                        mm.limits[change.removesuffix("_limit")] = 0
+                    elif change == "absent":
+                        actual_target.multimodal_config = None
+                    else:
+                        actual_draft.multimodal_config = copy.deepcopy(mm)
+                    with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                        C.BudgetProfile.from_dict(
+                            profile.to_dict(),
+                            deployment(actual_target, actual_draft),
+                            profile.capabilities,
+                        )
+            equivalent = copy.deepcopy(target)
+            equivalent.multimodal_config.limits["unsupported"] = 99
+            self.assertEqual(configured, deployment(equivalent, draft))
+            for limit in (8, 999):
+                equivalent.multimodal_config.limits["image"] = limit
+                if limit == 8:
+                    capped = deployment(equivalent, draft)
+                else:
+                    self.assertEqual(capped, deployment(equivalent, draft))
+            zero = copy.deepcopy(target)
+            zero.multimodal_config.limits.update(image=0, video=0)
+            zero_profile, _ = C.calibrate_profile(
+                deployment(zero, draft), C.megatree_capabilities(48), bands, rows, fallback_budget=15
+            )
+            zero.multimodal_config.language_model_only = True
+            with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                C.BudgetProfile.from_dict(zero_profile.to_dict(), deployment(zero, draft), zero_profile.capabilities)
+            with patch.object(
+                self.runtime,
+                "_multimodal_identity",
+                side_effect=AssertionError("Hot MM discovery"),
+            ):
+                self.assertEqual(profile.choose(4, False, 512, (15, 32)), 32)
 
 
 class TestCalibrationCollector(unittest.TestCase):

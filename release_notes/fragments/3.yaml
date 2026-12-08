@@ -3,4 +3,6 @@ entries:
   - category: feature
     text: Added experimental continuous request scheduling and deployment-calibrated draft-tree budgets for the explicitly supported A3 eager workload, disabled by default.
   - category: bugfix
-    text: Reject calibrated AMTB profiles when deployment communication, FLA math, or CPU thread settings differ from calibration.
+    text: Reject calibrated AMTB profiles when deployment communication, FLA math, CPU thread settings, or effective multimodal configuration differ from calibration.
+  - category: bugfix
+    text: Initialize and verify TP2 communication once before model loading and encoder profiling for both native and AMTB runs.

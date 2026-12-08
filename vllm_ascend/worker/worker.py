@@ -637,6 +637,22 @@ class NPUWorker(WorkerBase):
             # If usage stat is enabled, collect relevant info.
             report_usage_stats(self.vllm_config)
 
+        # Establish TP2 communication before model loading or encoder profiling.
+        # This startup-only check is shared by speculative and target-only runs.
+        if self.parallel_config.tensor_parallel_size == 2:
+            group = get_tp_group().device_group
+            tp_rank = torch.distributed.get_rank(group=group)
+            tp_size = torch.distributed.get_world_size(group=group)
+            if tp_size != 2 or tp_rank not in (0, 1):
+                raise RuntimeError("TP2 startup communication requires a valid TP2 device group")
+            probe = torch.tensor([tp_rank + 1], dtype=torch.bfloat16, device=self.device)
+            torch.distributed.all_reduce(probe, op=torch.distributed.ReduceOp.SUM, group=group)
+            # Read back only at startup; no synchronization is added to forward.
+            torch.npu.synchronize(self.device)
+            result = float(probe.item())
+            if result != 3.0:
+                raise RuntimeError(f"TP2 startup all-reduce returned {result}, expected 3")
+
     def _apply_kv_offload_decode_memory_constraints(
         self,
         available_device_memory_bytes: int,
