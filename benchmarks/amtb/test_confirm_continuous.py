@@ -212,6 +212,37 @@ class ConfirmationTests(unittest.TestCase):
         ):
             confirmation.public_modules()
 
+    def test_explicit_replacement_seeds_are_frozen_and_used_without_redrawing(self):
+        rows = [{key: value + 1000000 for key, value in confirmation.seeds(i).items()} for i in range(6)]
+        frozen = confirmation.validate_protocol(confirmation.protocol(rows))
+        public = fixture_public()
+        _, generated = confirmation.populations(public, frozen["unit_seeds"])
+        self.assertEqual([unit["seeds"] for unit in generated], rows)
+        self.assertEqual(public.make_requests.call_count, 12)
+        self.assertEqual(
+            public.make_requests.call_args_list[0].args[1:4], tuple(rows[0][k] for k in ("measured", "layout", "order"))
+        )
+        rows[0]["measured"] += 1
+        self.assertNotEqual(frozen["unit_seeds"][0], rows[0])
+
+    def test_replacement_seeds_cannot_change_loads_or_statistics(self):
+        for field, value in (("technical_repeats", 3), ("injection_window_s", 30), ("primary", "OPEN")):
+            changed = confirmation.protocol()
+            changed[field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Only predeclared seed"):
+                confirmation.validate_protocol(changed)
+
+    def test_invalid_or_reused_seed_rows_are_rejected_before_generation(self):
+        for invalid in (True, -1, 2**32):
+            rows = confirmation.protocol()["unit_seeds"]
+            rows[0]["measured"] = invalid
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "seed rows"):
+                confirmation.protocol(rows)
+        rows = confirmation.protocol()["unit_seeds"]
+        rows[0]["warmup"] = rows[1]["measured"]
+        with self.assertRaisesRegex(ValueError, "must be distinct"):
+            confirmation.protocol(rows)
+
     def test_duplicate_or_oracle_mismatch_rejects_whole_generation(self):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             confirmation.populations(fixture_public(duplicate=True))
@@ -250,7 +281,9 @@ class ConfirmationTests(unittest.TestCase):
         calibrated = calibrated.to_dict()
         config.update(
             schema="continuous-confirmation-contract-v1",
-            protocol=confirmation.protocol(),
+            protocol=confirmation.protocol(
+                [{key: value + 1000000 for key, value in confirmation.seeds(i).items()} for i in range(6)]
+            ),
             sources={name: dict(root=root, **snapshot) for name, root in (("ascend", "."), ("core", "core-fixture"))},
         )
         config["runtime"]["gpu_memory_utilization"] = 0.85
@@ -295,7 +328,14 @@ class ConfirmationTests(unittest.TestCase):
             self.assertEqual(native["customer_hard_budget_cap"], 48)
             manifest = confirmation.check_suite(output)
             self.assertEqual(len(manifest["units"]), 6)
+            self.assertEqual(manifest["protocol"], config["protocol"])
             self.assertEqual(public.make_requests.call_count, 12)
+            original_manifest = memory[output / "manifest.json"]
+            manifest["protocol"]["unit_seeds"][0]["measured"] += 1
+            memory[output / "manifest.json"] = confirmation.encoded(manifest)
+            with self.assertRaisesRegex(ValueError, "Suite seeds differ"):
+                confirmation.check_suite(output)
+            memory[output / "manifest.json"] = original_manifest
             memory[output / "profile.json"] += b"\n"
             with self.assertRaisesRegex(ValueError, "Frozen suite file changed"):
                 confirmation.check_suite(output)
@@ -350,6 +390,27 @@ class ConfirmationTests(unittest.TestCase):
             self.assertIsNone(job["customer_hard_budget_cap"])
             self.assertIsNone(job["effective_hard_budget_cap"])
             self.assertIsNone(job["expected_args"]["hard_budget_cap"])
+
+    def test_prepared_argv_paths_do_not_depend_on_launcher_working_directory(self):
+        config = contract()
+        actions, aliases = confirmation.validate_actions(config, profile(), BACKEND)
+        jobs, _ = confirmation.make_commands(
+            config,
+            units(),
+            actions,
+            aliases,
+            "fixture-python",
+            "../source/run_continuous.py",
+            command_root="/fixture/suite",
+        )
+        for job in jobs:
+            self.assertEqual(job["argv"][:2], ["fixture-python", "/fixture/source/run_continuous.py"])
+            for key in ("load_plan", "output", "warmup_file", "calibration_profile"):
+                value = job["expected_args"][key]
+                if value is not None:
+                    self.assertTrue(value.startswith("/fixture/suite/"))
+                    self.assertEqual(job["argv"][job["argv"].index("--" + key.replace("_", "-")) + 1], value)
+            self.assertFalse(Path(job["raw"]).is_absolute())
             self.assertNotIn("--hard-budget-cap", job["argv"])
 
     def test_customer24_caps_on48_and_keeps_legal_native_actions(self):
@@ -558,7 +619,9 @@ class ConfirmationTests(unittest.TestCase):
             return arm(job["batch"], ratio=1.2 if job["role"] == "candidate" else 1)
 
         with (
-            patch.object(confirmation, "check_suite", return_value=dict(units=units())),
+            patch.object(
+                confirmation, "check_suite", return_value=dict(units=units(), protocol=confirmation.protocol())
+            ),
             patch.object(confirmation, "public_modules", return_value=(None, None, PUBLIC_READER)),
             patch.object(confirmation, "read", side_effect=read),
             patch.object(confirmation, "load_job", side_effect=load),

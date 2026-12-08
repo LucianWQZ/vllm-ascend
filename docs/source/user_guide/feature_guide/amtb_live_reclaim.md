@@ -14,7 +14,9 @@ when used with the normal ON/profile entry point. A profile from another enable
 configuration or source identity is rejected. Full ON evaluation must include
 observer activation, subsequent host bookkeeping, and actual transition costs.
 The formal automatic-fixed reference uses enable=false and a fixed action; it
-does not run the online controller. Its actual identity and control mode are
+skips profile lookup, switching hysteresis, and the automatic reclaim policy.
+It still runs lifecycle, capacity, publication, and consumption checks.
+Its actual identity and control mode are
 validated separately from the enabled fixed calibration measurements.
 
 Profiles also bind the worker's startup `HCCL_OP_EXPANSION_MODE`,
@@ -46,15 +48,25 @@ addition to the existing prefill and calibration-pool patches. These exact core
 files and the registered string worker method are included in profile identity.
 No insecure callable serialization is required.
 
+The worker reclaim RPC enters `torch.inference_mode()` explicitly. Executor RPC
+dispatch does not inherit the inference context of ordinary model execution;
+native staged tables can contain tensors created during that execution. Without
+this entry context, an automatic reclaim install can fail on an in-place table
+write. The failing instance exits; partially changed native state is not treated
+as a rolled-back transaction or silently switched to OFF. The regression calls
+the real dispatcher and staged writer, including exception propagation.
+
 The N48 extension retains the same ownership, generation, publication, both-TP
-fence and failed-instance guards. Three source-matched device cases checked
+fence and failed-instance guards. Three historical device cases checked
 N48/M49 to N15/M16 to N48/M49: the no-release control waited, actual release
 returned 330 native blocks, a new request reused 165 released blocks while two
 older requests remained live, and regrowth restored the 49-slot tables on both
 workers. Full outputs and final native drain passed. These forced mechanism
 cases do not measure normal automatic-policy gain. The normal development
 replay did not trigger release, so its speed cannot be attributed to those
-330 blocks.
+330 blocks. A later independent service did trigger the automatic path and
+exposed the inference-context failure described above. That service failed;
+its population is development data, and its partial results are not a gain.
 
 This candidate requires fresh final-source calibration, actual supported
 wide-to-N15 and N15-to-wide lifecycle checks, complete-token comparison, native

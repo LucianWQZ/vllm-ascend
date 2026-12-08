@@ -454,6 +454,7 @@ class NPUWorker(WorkerBase):
         self.model_runner.reset_lora_state()
         self._weight_update_active = False
 
+    @torch.inference_mode()
     def amtb_live_reclaim(self, **kwargs) -> dict:
         """Run a pressure-triggered all-TP tail transition by registered name."""
         from vllm_ascend.worker.v2.spec_decode.tree.live_reclaim import worker_live_reclaim

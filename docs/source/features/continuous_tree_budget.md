@@ -2,9 +2,12 @@
 
 V2 admits replacement requests while older requests decode, reusing native
 scheduling, isolated complete prefills, MegaTree construction, Target verification
-and state commit. Deployment calibration prepares a cached budget table. Real
-calibration and same-source development replay have completed; independent
-performance confirmation remains pending. V1 results do not establish a V2 gain.
+and state commit. Deployment calibration prepares a cached budget table. An
+independent service exposed an automatic-reclaim RPC inference-context defect;
+that failed run is retained as development data. The entry context is repaired,
+and final-source calibration and service qualification are being repeated.
+There is currently no independently confirmed V2 gain. V1 results do not
+establish a V2 gain.
 
 This lane is a controlled CSV continuous local-engine replay through
 `run_continuous.py`. Its qualification covers the declared model, hardware and
@@ -448,18 +451,20 @@ source checkout and recorded source paths for strict imported-source checks.
 
 ## Final-source qualification status
 
-These states describe the measured P4 runtime. A CPU check or configured
+These states describe the repaired candidate. A CPU check or configured
 whitelist does not replace actual lifecycle, calibration or independent
-confirmation. Final publication also requires a source readback and regression.
+confirmation. Historical profiles and development measurements do not qualify
+the changed runtime. Final publication also requires source readback and
+regression.
 
 | Acceptance field | Status |
 | --- | --- |
-| `continuous_lifecycle_correct` | Validated for controlled CSV DEV joins, retirement, reuse and forced reclaim/regrowth |
-| `calibration_and_profile_reuse_validated` | PENDING |
-| `product_off_on_gain_confirmed` | PENDING |
-| `dynamic_incremental_advantage_confirmed` | PENDING |
-| `validated_backend_and_hardware_scope` | MegaTree, Ascend910_9382 local-SIO TP2, BF16 greedy eager; controlled CSV only |
-| `delivery_ready_for_declared_scope` | PENDING |
+| `continuous_lifecycle_correct` | Pending repaired-source device qualification |
+| `calibration_and_profile_reuse_validated` | Pending fresh repaired-source calibration and reuse |
+| `product_off_on_gain_confirmed` | false; previous confirmation failed without a complete pair |
+| `dynamic_incremental_advantage_confirmed` | false; no new confirmation |
+| `validated_backend_and_hardware_scope` | Candidate restricted to MegaTree, Ascend910_9382 local-SIO TP2, BF16 greedy eager, controlled CSV; requalification pending |
+| `delivery_ready_for_declared_scope` | false; Draft |
 
 GSM qualified gain remains `null`: the current source still forks on problem
 6145 across native budgets. Development point estimates do not establish an

@@ -93,13 +93,29 @@ def seeds(index):
     )
 
 
-def protocol():
+def protocol(unit_seeds=None):
+    rows = [seeds(i) for i in range(6)] if unit_seeds is None else unit_seeds
+    require(
+        type(rows) is list
+        and len(rows) == 6
+        and all(
+            type(row) is dict
+            and set(row) == {"measured", "warmup", "layout", "order"}
+            and all(type(value) is int and 0 <= value < 2**32 for value in row.values())
+            for row in rows
+        ),
+        "Declare six explicit nonnegative uint32 seed rows",
+    )
+    require(
+        len({row[key] for row in rows for key in ("measured", "warmup")}) == 12,
+        "Measured and warmup seeds must be distinct across all six units",
+    )
     return dict(
         units=6,
         measured_requests=32,
         independent_warmup_requests=8,
         technical_repeats=2,
-        unit_seeds=[seeds(i) for i in range(6)],
+        unit_seeds=[dict(row) for row in rows],
         arrival_table_s=list(ARRIVALS),
         injection_window_s=20,
         mixture_source_rows=[4, 8, 28, 32],
@@ -110,6 +126,13 @@ def protocol():
         interval="Paired log TPS ratio, Student t95, n=6, df=5, t=2.57058",
         fresh_held_claim=False,
     )
+
+
+def validate_protocol(value):
+    require(type(value) is dict, "Freeze the protocol before preparing requests")
+    expected = protocol(value.get("unit_seeds"))
+    require(value == expected, "Only predeclared seed rows may differ from the fixed measurement protocol")
+    return expected
 
 
 def public_modules():
@@ -225,7 +248,7 @@ def load_plans():
     }
 
 
-def populations(public):
+def populations(public, unit_seeds=None):
     """Same public generation calls/encoding as the predeclared six-unit recipe.
 
     Validate all 240 prompts before writing anything. A duplicate rejects the
@@ -233,8 +256,7 @@ def populations(public):
     """
     oracle, seen, payloads, units = public.columnmap, set(), {}, []
     require(oracle.sha(oracle.PREFIX) == oracle.PREFIX_SHA256, "Public prefix changed")
-    for index in range(6):
-        seed = seeds(index)
+    for index, seed in enumerate(protocol(unit_seeds)["unit_seeds"]):
         rows = public.make_requests(
             32, seed["measured"], seed["layout"], seed["order"], f"CONFIRM_U{index:02d}_MEASURED"
         )
@@ -292,7 +314,7 @@ def populations(public):
     return payloads, units
 
 
-def make_commands(contract, units, actions, aliases, python, runner):
+def make_commands(contract, units, actions, aliases, python, runner, *, command_root=None):
     runtime, commands, entries = contract["runtime"], [], []
     customer_cap = runtime["hard_budget_cap"]
     for unit in units:
@@ -336,7 +358,12 @@ def make_commands(contract, units, actions, aliases, python, runner):
                     )
                     effective_cap = None if customer_cap is None else min(customer_cap, actions[role]["native_budget"])
                     args["hard_budget_cap"] = effective_cap
-                    argv = [python, runner]
+                    if command_root is not None:
+                        for key in ("load_plan", "output", "warmup_file", "calibration_profile"):
+                            if args[key] is not None:
+                                args[key] = str((Path(command_root) / args[key]).resolve())
+                    executable = runner if command_root is None else str((Path(command_root) / runner).resolve())
+                    argv = [python, executable]
                     for key, value in args.items():
                         if value is None or value is False:
                             continue
@@ -367,7 +394,7 @@ def prepare(contract_path, output, python):
     require(not output.exists() and not output.is_symlink(), "Fresh output directory required")
     contract = read(contract_path)
     require(contract["schema"] == "continuous-confirmation-contract-v1", "Unknown contract schema")
-    require(contract["protocol"] == protocol(), "Freeze this exact protocol before preparing requests")
+    frozen_protocol = validate_protocol(contract["protocol"])
     runtime = contract["runtime"]
     require(
         all(isinstance(runtime[key], str) and runtime[key].strip() for key in ("model", "draft", "tree_backend"))
@@ -419,10 +446,16 @@ def prepare(contract_path, output, python):
         "Profile and frozen deployment resources disagree",
     )
     actions, aliases = validate_actions(contract, profile, backend)
-    payloads, units = populations(public)
+    payloads, units = populations(public, frozen_protocol["unit_seeds"])
     bench = roots["ascend"] / "benchmarks/amtb"
     commands, index = make_commands(
-        contract, units, actions, aliases, python, os.path.relpath(bench / "run_continuous.py", output)
+        contract,
+        units,
+        actions,
+        aliases,
+        python,
+        os.path.relpath(bench / "run_continuous.py", output),
+        command_root=output,
     )
     payloads.update(
         {
@@ -434,7 +467,7 @@ def prepare(contract_path, output, python):
     )
     manifest = dict(
         schema="continuous-confirmation-suite-v1",
-        protocol=protocol(),
+        protocol=frozen_protocol,
         units=units,
         actions=actions,
         prefix_sha256=public.columnmap.PREFIX_SHA256,
@@ -465,13 +498,19 @@ def prepare(contract_path, output, python):
 def check_suite(suite, *, input_files=True):
     manifest = read(suite / "manifest.json")
     require(
-        manifest["schema"] == "continuous-confirmation-suite-v1" and manifest["protocol"] == protocol(),
+        manifest["schema"] == "continuous-confirmation-suite-v1",
         "Suite protocol changed",
     )
+    validate_protocol(manifest["protocol"])
     for name, expected in manifest["files"].items():
         if not input_files and name.startswith("unit_"):
             continue
         require(digest(suite / name) == expected, f"Frozen suite file changed: {name}")
+    require(
+        manifest["protocol"] == read(suite / "contract.json")["protocol"]
+        and [unit["seeds"] for unit in manifest["units"]] == manifest["protocol"]["unit_seeds"],
+        "Suite seeds differ from the frozen contract or generated units",
+    )
     for name, source in manifest["sources"].items():
         root = checked_path(suite, source["root"])
         require(
@@ -780,7 +819,7 @@ def aggregate(suite):
     }
     return dict(
         schema="continuous-confirmation-summary-v1",
-        protocol=protocol(),
+        protocol=manifest["protocol"],
         comparisons=summaries,
         errors=errors,
         qualified=all(not unit["errors"] for units in comparisons.values() for unit in units),
