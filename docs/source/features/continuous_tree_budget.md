@@ -81,7 +81,8 @@ TreeSpecConfig(amtb="ON", amtb_profile="continuous_v2")
   -> TreeDraftTokensHandler: request/slot/publication generation
   -> native scheduler and NPUModelRunner: actual Target consumption
   -> greedy tree verification and TreeCommitCoordinator.commit
-  -> native request free, followed by reservation/slot retirement
+  -> completed-request hook retires controller ownership at a safe boundary
+  -> native request removal frees its pages before slot reuse
 ```
 
 New complete prefills enter at safe scheduling boundaries while older requests
@@ -208,3 +209,99 @@ Native C and actual pool blocks may differ and are shown explicitly; external
 maxseq/context and resource controls must match. The pinned runner fixes memory
 utilization to 0.85; legacy raw does not independently record that value. This
 comparison exception for pool size does not relax calibration-profile identity.
+
+### Six-sequence continuous confirmation
+
+`confirm_continuous.py` prints its protocol without reading inputs or drawing
+requests by default. Explicit preparation uses a frozen portable contract and a
+fresh directory. The current recipe covers native MegaTree, TP2/BF16/eager,
+context2048, Top64/H15 and controlled CSV tasks; CPU tests qualify the tool only.
+Tree budgets and physical capacity C exclude root; native state has C+1 slots.
+
+Save one JSON contract with schema `continuous-confirmation-contract-v1`:
+
+- `protocol`: copy the exact `protocol` object from the default invocation. It
+  declares six seed rows,32 measured plus eight independent warmup requests per
+  sequence, two technical repetitions, the4/8/28/32 source-row mixture and fixed
+  absolute arrivals ending at15.8s. These public seeds are reproduction inputs,
+  not a fresh holdout after they have been viewed.
+- `sources.ascend` and `sources.core`: relative `root`, frozen `commit`, exact
+  `tracked_dirty` porcelain lines and repository-relative `dirty_sha256` map.
+  Clean checkouts use `[]` and `{}`. Include companion core patches and commit
+  this entry before freezing; the tool contains no final source SHA.
+- `profile`: relative `path` and exact `sha256` of a deployment calibration
+  profile. It is copied unchanged as `profile.json`; actual identity is checked.
+- `runtime`: explicit `model`, `draft`, `tree_backend`, `amtb_profile`, `context`,
+  `max_num_seqs`, `num_gpu_blocks`, `gpu_memory_utilization`, `hard_budget_cap`,
+  `timeout`. Use `megatree`, `continuous_v2`,2048,8, the common chosen pool,0.85,
+  the customer hard limit or `null`, and timeout>20s. Keep model assets immutable.
+- `actions`: the four actual controls below, selected on independent CAL/DEV
+  before preparation. These numbers illustrate this study, not universal optima;
+  retain the actual customer's default budget and hard limit.
+
+```json
+{
+  "reference": {"amtb":"OFF", "native_budget":48, "fixed_budget":null, "calibration_profile":null},
+  "candidate": {"amtb":"ON", "native_budget":48, "fixed_budget":null, "calibration_profile":"profile.json"},
+  "auto_selected_fixed": {"amtb":"ON", "native_budget":48, "fixed_budget":24, "calibration_profile":null},
+  "best_native_fixed": {"amtb":"OFF", "native_budget":24, "fixed_budget":null, "calibration_profile":null}
+}
+```
+
+Declare `orders` as the four role names followed by their exact reverse. ON
+fixed24 keeps C48 and a fixed decode preference with legal prefill/capacity
+fallback; native24 is OFF/C24. Only a truly identical best-native/reference may
+explicitly reuse data with `"best_native_fixed":{"same_as":"reference"}`.
+
+```bash
+python benchmarks/amtb/confirm_continuous.py
+python benchmarks/amtb/confirm_continuous.py --prepare --contract study.json --output study --python /path/to/qualified/python
+python benchmarks/amtb/confirm_continuous.py --check --suite study
+```
+
+Preparation rejects duplicates across all240 prompts without resampling and
+retains full inputs, both oracles, hashes and serial argv/raw index. It emits96
+fresh engines, or72 with the explicit reference alias. Full closed/open services
+share one engine per arm/repetition;20s window services use a separate engine.
+Every engine warms eight independent requests and uses `--repeats 1`.
+
+Use the same exclusive legal TP2 pair/environment for every ordered command.
+Existing launchers can consume each `argv`; a minimal serial recipe, run from
+inside the suite directory, is:
+
+```python
+import json, pathlib, subprocess, time
+root = pathlib.Path.cwd()
+jobs = json.loads((root / "commands.json").read_text())
+manifest = json.loads((root / "manifest.json").read_text())
+entry = root / manifest["sources"]["ascend"]["root"] / "benchmarks/amtb/confirm_continuous.py"
+for job in jobs:
+    subprocess.run([job["argv"][0], str(entry), "--check", "--suite", str(root)], check=True)
+    folder = root / job["directory"]
+    folder.mkdir(parents=True, exist_ok=False)
+    started = time.time()
+    with (folder / "stdout.log").open("xb") as log:
+        run = subprocess.run(job["argv"], cwd=root, stdout=log, stderr=subprocess.STDOUT)
+    with (root / job["exit"]).open("x") as out:
+        json.dump(dict(argv=job["argv"], returncode=run.returncode,
+                       started_at=started, ended_at=time.time()), out)
+    if run.returncode:
+        break  # Preserve failure; no retry or replacement sequence.
+```
+
+The receipt follows return from shutdown. Preserve all outputs, including
+failures, then run `python benchmarks/amtb/confirm_continuous.py --aggregate
+--suite study --output study-summary.json` from the checkout. Strict public
+`load_arm` checks full IDs/text/EOS/finish/stop, oracles, consumed queries,
+source/profile/resources and both-rank native/device drain with actual modes.
+Each sequence first combines its technical repetitions' tokens and hot wall;
+only six full closed-high paired log TPS ratios enter t95(df5,t=2.57058).
+Missing/failed primary sequences suppress combined effects/intervals. ON/ON
+fixed and native auxiliaries stay descriptive and reuse fullON observations.
+
+Windows stop injection at20s and drain every accepted request. Report chunk
+output, requests still running, requests waiting, arrivals not sent and source exhaustion.
+Different accepted sets never enter primary totals. Open wall includes arrival
+gaps. Cold constructor, warmup, process time and one-time calibration cost are
+separate; this tool measures neither calibration cost nor token ITL. Retain the
+source checkout and recorded source paths for strict imported-source checks.
