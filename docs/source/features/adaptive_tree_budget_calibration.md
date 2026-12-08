@@ -216,9 +216,11 @@ budget = profile.choose(
 )
 ```
 
-Load and check the profile before installing the controller or modifying model
-state. A mismatch raises an error so startup can keep native OFF or perform a
-bounded recalibration. It does not permit an in-flight rollback of dirty state.
+The worker checks the profile during startup, after the required attention and
+resource initialization and before service-ready or the first user request.
+A mismatch fails that startup. The caller can then start a fresh native OFF
+engine or run bounded offline recalibration; neither action is an automatic
+rollback of initialized state or a hot mode switch.
 
 The lifecycle owner supplies legal plans after accounting for live reservation
 peaks, hard limits and pending proposals. Lookup reads host values and cached
