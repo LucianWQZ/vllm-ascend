@@ -373,6 +373,10 @@ def backend_module():
 
 def tree_configuration(args):
     """Resolve one real backend before construction; OFF retains native MegaTree."""
+    common.require(
+        args.amtb != "OFF" or args.hard_budget_cap is None or args.native_budget <= args.hard_budget_cap,
+        "Native OFF budget exceeds --hard-budget-cap; set an explicit legal --native-budget",
+    )
     backend = backend_module().tree_backend(getattr(args, "tree_backend", "megatree"))
     config = dict(
         budget=args.native_budget,

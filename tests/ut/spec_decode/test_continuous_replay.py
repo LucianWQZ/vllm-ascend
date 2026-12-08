@@ -345,6 +345,26 @@ class ContinuousReplayTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "state-pool limit"):
                 replay.cache_options(SimpleNamespace(num_gpu_blocks=value))
 
+    def test_customer_cap_rejects_native_action_without_silently_changing_it(self):
+        args = SimpleNamespace(
+            amtb="OFF",
+            native_budget=48,
+            hard_budget_cap=24,
+            amtb_profile="continuous_v2",
+            fixed_budget=None,
+            calibration_profile=None,
+        )
+        with self.assertRaisesRegex(ValueError, "Native OFF budget exceeds"):
+            replay.tree_configuration(args)
+        self.assertEqual(args.native_budget, 48)
+        for budget, cap in ((48, None), (48, 48), (24, 24)):
+            with self.subTest(budget=budget, cap=cap):
+                args.native_budget, args.hard_budget_cap = budget, cap
+                self.assertEqual(replay.tree_configuration(args)["budget"], budget)
+        args.amtb, args.native_budget, args.hard_budget_cap = "ON", 48, 24
+        config = replay.tree_configuration(args)
+        self.assertEqual((config["budget"], config["amtb_max_budget"]), (48, 24))
+
     def test_load_plan_uses_relative_paths_and_real_concurrency_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

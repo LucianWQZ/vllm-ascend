@@ -2,7 +2,8 @@
 
 This module turns a small table of retained production measurements into a
 deployment profile. It does not run a model or establish new hardware support.
-Continuous scheduling and the generated policy require separate device checks.
+The collector runs the production path; continuous scheduling and reuse of the
+generated policy have separate device checks described below.
 
 The current capability provider describes the DFlash2 MegaTree Best-first
 builder with H15, candidate pool64, common child Top64 and at most eight proposal
@@ -22,6 +23,28 @@ strict output reference. Both `reference_budget` and `hard_budget_cap` default
 to48. ON keeps physical C48 storage and passes the customer's hard cap to the
 runner; its measured actions must remain within that cap. The collector never
 silently changes the native reference to fit a smaller cap.
+
+Install the [exact pinned core and all three companion patches](continuous_tree_budget.md#dependencies-and-scope)
+before collection. Use the same launch environment for calibration, fresh-engine
+profile reuse and every compared performance role. For the current development
+lane, the completed collectors used this common environment:
+
+```bash
+export HCCL_OP_EXPANSION_MODE=AICPU_CacheDisable
+export FLA_USE_FAST_OPS=0
+export OMP_NUM_THREADS=4
+export HCCL_DETERMINISTIC=true
+export LCCL_DETERMINISTIC=1
+export HCCL_BUFFSIZE=1024
+unset HCCL_ALGO
+```
+
+An earlier P2 native-initialization attempt failed before ready under the same
+settings; the settings alone are not an established remedy. The completed
+collectors below use the common startup communication warmup in the pinned
+implementation. Keep failures and use identical settings for every role; any
+recorded setting change requires fresh calibration. Communication and
+kernel/thread costs remain included. This does not qualify another runtime mode.
 
 Prepare CSV inputs with the existing generator and a new seed. The resulting
 flat request list is replayed with immediate replacement at the specified
@@ -45,18 +68,29 @@ to that file; replace the model paths with the installed, validated pair.
   "num_gpu_blocks": 2176,
   "reference_budget": 48,
   "hard_budget_cap": 48,
+  "live_reclaim": true,
   "budgets": [15, 24, 32, 48],
   "fallback_budget": 15,
   "warmup_requests": 8,
-  "repeats": 1,
+  "repeats": 2,
   "loads": [
+    {"requests": "calibration-inputs/requests.json", "concurrency": 1,
+     "band": {"name": "low", "min_rows": 1, "max_rows": 1, "max_context": 2048}},
     {"requests": "calibration-inputs/requests.json", "concurrency": 4,
-     "band": {"name": "low", "min_rows": 1, "max_rows": 4, "max_context": 2048}},
+     "band": {"name": "mid", "min_rows": 2, "max_rows": 4, "max_context": 2048}},
     {"requests": "calibration-inputs/requests.json", "concurrency": 8,
      "band": {"name": "high", "min_rows": 5, "max_rows": 8, "max_context": 2048}}
   ]
 }
 ```
+
+`live_reclaim` defaults to `false`. The explicit `true` above prepares a profile
+for the experimental [live-reclaim lane](../user_guide/feature_guide/amtb_live_reclaim.md).
+Its fixed candidates use `true/fixed_calibration` and do not install the
+automatic observer. The native OFF reference remains `false/disabled`.
+Deployment with the resulting profile restores `true/auto`; the formal
+automatic-fixed control instead uses `false/disabled` and no profile. Do not
+attribute online observer or transition performance to fixed CAL measurements.
 
 The current consumer requires `context=2048`. Collection supports only the full
 context range, `min_context=0` (the default) and `max_context=2048`. It does not
@@ -82,25 +116,30 @@ above and explicitly replace the remaining configuration with:
   "num_gpu_blocks": 1500,
   "reference_budget": 24,
   "hard_budget_cap": 24,
+  "live_reclaim": true,
   "budgets": [15, 24],
   "fallback_budget": 15,
   "warmup_requests": 8,
   "repeats": 1,
   "loads": [
+    {"requests": "calibration-inputs/requests.json", "concurrency": 1,
+     "band": {"name": "low", "min_rows": 1, "max_rows": 1, "max_context": 2048}},
+    {"requests": "calibration-inputs/requests.json", "concurrency": 2,
+     "band": {"name": "mid", "min_rows": 2, "max_rows": 2, "max_context": 2048}},
     {"requests": "calibration-inputs/requests.json", "concurrency": 4,
-     "band": {"name": "capacity4", "min_rows": 1, "max_rows": 4,
+     "band": {"name": "high", "min_rows": 3, "max_rows": 4,
               "min_context": 0, "max_context": 2048}}
   ]
 }
 ```
 
-Save this as a new plan and use the same collection command below. The
+Save this as `calibration-plan-cap24.json` and use a separate output directory. The
 reference runs native OFF24; ON runs physical C48 with actions15/24 and hard
 cap24. Supported reference/cap values are15/24/32/48. Candidates, fallback and
 reference must all be supported and no greater than the cap. Setting cap24
 while omitting `reference_budget` rejects the default OFF48; candidates are
-also never silently filtered. This is a CPU-checked interface example, not
-device qualification or measured evidence for the second resource condition.
+also never silently filtered. Both resource/load settings above completed real
+collection; generating new inputs still creates a new calibration dataset.
 
 The caller assigns an available TP2 pair using its normal launch environment.
 The default command prints a plan without loading models; adding `--run`
@@ -109,16 +148,40 @@ collects serially on that pair.
 ```bash
 python benchmarks/amtb/collect_budget_calibration.py \
   --plan calibration-plan.json --output calibration-output \
-  --max-seconds 3600 --max-model-loads 5 --max-services 32
+  --max-seconds 2400 --max-model-loads 5 --max-services 35
+
+python benchmarks/amtb/collect_budget_calibration.py \
+  --plan calibration-plan-cap24.json --output calibration-output-cap24 \
+  --max-seconds 2400 --max-model-loads 3 --max-services 12
 ```
 
 The elapsed deadline, model-load limit and service-call limit include the
 reference and warmup calls. A timeout stops only the tool's registered child
 session, preserves partial evidence and emits no ready profile. The final
 directory contains raw service results/logs, `measurements.json`, `profile.json`
-and `collection_state.json`. The latter separates cold/ready, warmup, total
+and `collection_state.json`. Service raw files are
+`native_reference/service/raw_results.json` and
+`fixed_N/service/raw_results.json`; process receipts/logs are in their parent
+instance directories. The state separates cold/ready, warmup, total
 calibration time and allocated accelerator chip-seconds. Two TP chips are
 counted once each; TP rank timings are not added as service wall time.
+
+The service bound is `(number of bands * repeats + 1) * (number of candidates + 1)`:
+the extra service is isolated warmup and the extra instance is native OFF.
+The main plan's three bands, two repeats and four fixed candidates require five
+model loads and 35 calls.
+The second condition with three bands, one repeat and two fixed candidates
+requires three loads and 12 calls. The tool still requires every planned service
+to complete; retain actual failures, unfinished instances and partial costs.
+
+Report `calibration_wall_s` and `accelerator_chip_seconds` from
+`collection_state.json`, plus the actual profile size and hash. The latter time
+is `2 * sum(run.process_wall_s)` for the serial TP2 child instances, including
+their loading, warmup, services and shutdown; it is not twice the collector's
+overall elapsed time. Report cold/ready, warmup and process times separately
+from complete hot service wall. A later reuse skips one-time collection only
+after a fresh engine validates the same deployment identity; it still pays its
+own startup and warmup costs. `confirm_continuous.py` does not measure CAL cost.
 
 The collector obtains the identity from both actual workers. It checks frozen
 inputs/arrivals, full IDs/text/EOS and independent CSV oracles, native retirement
@@ -136,6 +199,67 @@ count. This does not imply that different native layouts consume identical
 bytes per block; physical capacity, allocation geometry and memory limits
 remain part of the reported system comparison.
 
+## Completed calibration and current scope
+
+The following development measurements used plugin source
+`fc1c33bfe9d4bff9bb023ccb004fd545903db66c` and companion core
+`84a26fbf650a85227320158d42d4c376ebeb560a`. Each service replayed the same 16
+seen CSV requests; these are calibration results, not independent ON/OFF gain
+confirmation. The low/mid/high proposal-R bands are 1/2–4/5–8 for the main
+condition and 1/2/3–4 for the second condition.
+
+| Condition | Resource limits | Uniform N at low/mid/high load | Automatic fixed N | Complete collector wall | Accelerator chip-seconds | Profile size |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Main | maxseq 8, 2176 blocks, cap 48 | 48/32/15 | 32 | 1932.803 s | 3863.106 | 7208 B |
+| Second | maxseq 4, 1500 blocks, cap 24 | 15/15/24 | 15 | 918.161 s | 1835.376 | 5081 B |
+
+The main collector completed on physical 12/13 and the second on 4/5, each using
+one local-SIO TP2 pair serially. Main completed 30 measured services plus 5
+warmups across 5 model loads; second completed 9 plus 3 across 3 loads. Collector
+cost already includes its model loading/ready, warmup and complete services.
+Charge the relevant condition once per new calibration, then separately charge
+the serving instance's startup, warmup and complete service costs. Reusing a
+matching profile skips collection, not serving startup.
+
+Per-band selection uses complete-service throughput with a predeclared 2%
+tolerance, choosing the smaller near-best legal budget. The automatic fixed
+reference instead combines all three bands and selects the smallest qualified
+N reaching 98% of the best aggregate rate. Main selects 32: 15/24 fall below 98%,
+while 48 does not qualify for the high band because its actual maximum proposal
+R is 4, below 5–8. Fixed 32 reached maximum proposal R6 in that band. Second
+selects 15 because it reaches 98.432% of 24's aggregate rate; its high band still
+selects 24. These are same-implementation calibration controls, not a selection
+of the best true-native fixed configuration or a generic optimum.
+
+Both profiles passed valid loading and 13 host identity/capability mutation
+checks. The main profile was then loaded by a fresh 4/5 engine and completed
+the four-load continuous DEV replay without recollection. A fresh second-condition
+engine also reused its profile on 4/5: all 16 requests matched the same-source
+native calibration reference in full tokens, EOS and finish state; actual
+proposal and Target R reached 4, and Target consumed both N15 and N24. Both TP
+workers drained correctly. Loading the main profile under the second resource
+limits exited with the expected identity mismatch during LLM construction,
+before benchmark-ready, warmup or user requests. Root verified that both
+registered worker groups and physical 4/5 were released after these checks.
+These are real configuration-reuse and invalidation checks on the declared
+backend, not independent OFF/ON gain confirmation.
+
+An unfinished second-condition run was stopped to return 12–15 for the user's
+other work: EXIT143, 630.537 s and 1260.739 chip-seconds, with no profile. Its
+partial work was not combined with the successful rerun. Four earlier
+no-profile failures cost 2044.951 s and 4088.342 chip-seconds in total, including
+the P2 before-ready failure; these research costs are separate from one
+successful deployment calibration. Earlier-source successful profiles were
+also retained rather than reused on the measured source.
+
+Actual calibration scope is Qwen3.8-27B + Qwen3.8-27B-DFlash2 on Ascend A3
+(`Ascend910_9382`), BF16 TP2, greedy, MegaTree Best-first/H15/Top64, C48,
+context 2048, eager synchronous execution with isolated complete prefills,
+Mamba cache mode `none`, ReplaySSM disabled and no prefix cache. The two cases
+validate recalibration under different resource/load limits on that same
+backend. They do not qualify another model, backend, Graph, cancellation or
+general natural-language/mathematical workload.
+
 ## Select from retained measurements
 
 Collect measurements before accepting customer traffic. Use correct,
@@ -149,8 +273,8 @@ Every candidate in one load band must use the same frozen input/run IDs,
 request counts and output token counts. Full token/EOS/state checks supply
 `correctness_passed`; matching numeric answers alone is insufficient. Failed,
 unfinished or different-work candidates remain visible in the reduction
-summary and cannot win. The recorded `actual_max_rows` is the actual executed
-request count, rather than client concurrency or `max_num_seqs`.
+summary and cannot win. The recorded `actual_max_rows` is maximum actual
+decode proposal R, distinct from Target R, client concurrency or `max_num_seqs`.
 
 The reducer chooses complete-service token throughput, preferring a smaller
 budget within the specified relative tolerance. This is a calibration
@@ -193,6 +317,41 @@ verifier, state commit or tree kernel invalidate an earlier profile even when
 the builder itself is unchanged. This reads small source files once per worker
 at startup; online selection performs no file scan or hash.
 
+The pinned core inventory contains these seventeen files, relative to the
+`vllm` package directory:
+
+```text
+v1/engine/core.py
+v1/outputs.py
+v1/core/sched/scheduler.py
+v1/core/sched/output.py
+v1/core/kv_cache_manager.py
+v1/core/single_type_kv_cache_manager.py
+v1/core/kv_cache_coordinator.py
+v1/core/kv_cache_planning.py
+v1/worker/gpu/model_runner.py
+v1/worker/gpu/input_batch.py
+v1/worker/worker_base.py
+v1/executor/multiproc_executor.py
+distributed/device_communicators/shm_broadcast.py
+distributed/device_communicators/shm_tensor_arena.py
+v1/worker/gpu/spec_decode/utils.py
+third_party/flash_linear_attention/ops/fused_recurrent.py
+third_party/flash_linear_attention/ops/op.py
+```
+
+The FLA `op.py` dependency selects execution helpers used by the recurrent
+kernel; matching only `fused_recurrent.py` is insufficient. Profile
+`runtime_versions` also records `env.HCCL_OP_EXPANSION_MODE`,
+`env.HCCL_DETERMINISTIC`, `env.LCCL_DETERMINISTIC`, `env.HCCL_BUFFSIZE`,
+`env.HCCL_ALGO`, `env.OMP_NUM_THREADS` and `env.FLA_USE_FAST_OPS` once at worker
+startup. An unset variable is `default`; an explicit string is `set:` followed
+by its exact value, including an empty value. These settings must remain fixed
+for the worker lifetime. This records configured HCCL expansion mode, without
+inferring the algorithm the communication library actually selected. A change
+to any recorded setting or source byte requires fresh calibration. Profiles
+from an older source/inventory are not reusable on this revision.
+
 `configured-model-sha256` hashes the actual configured model path, explicit
 revision and Hugging Face configuration. It is a configuration identity, not
 a hash of weight contents. Local model directories must represent immutable,
@@ -222,9 +381,21 @@ A mismatch fails that startup. The caller can then start a fresh native OFF
 engine or run bounded offline recalibration; neither action is an automatic
 rollback of initialized state or a hot mode switch.
 
-The lifecycle owner supplies legal plans after accounting for live reservation
-peaks, hard limits and pending proposals. Lookup reads host values and cached
-rules only. Unknown/prefill or uncovered states prefer the calibrated fallback.
+The lifecycle owner supplies legal plans after accounting for current retained
+reservation, hard limits and pending proposals. Lookup reads host values and
+cached rules only. Prefill, unknown queue metadata, positive waiting-prefill
+count or uncovered states prefer the calibrated fallback 15. The current rules
+require no waiting prefills. The final action is the largest measured feasible
+N no greater than that preference or the customer's hard cap.
+
+An upshift needs two consecutive matching queue-free decode observations with
+the same request IDs/slot generations and legal action. Prefill, waiting or a
+changed preference restarts confirmation; reductions act immediately. Lack of
+pool commitment or an older pending tree can prevent growth even at low R.
+Logical downshift does not release wide state: only the acknowledged native
+reclaim protocol lowers current retained reservations. Historical successful
+peaks remain separate evidence.
+
 An empty/missing feasible set returns `None`; the scheduler must retain a legal
 forward-progress path for resident requests and wait safely for new admission.
 The selector never releases historical wide state or promotes beyond its

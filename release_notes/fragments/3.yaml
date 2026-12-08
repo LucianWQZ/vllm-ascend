@@ -6,3 +6,5 @@ entries:
     text: Reject calibrated AMTB profiles when deployment communication, FLA math, CPU thread settings, or effective multimodal configuration differ from calibration.
   - category: bugfix
     text: Initialize and verify TP2 communication once before model loading and encoder profiling for both native and AMTB runs.
+  - category: feature
+    text: Extend the experimental guarded retained-state compression whitelist to N48 for the controlled CSV continuous local-engine replay; final-source hardware and performance qualification remain pending.

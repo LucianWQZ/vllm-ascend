@@ -3,40 +3,62 @@
 V2 admits replacement requests while older requests decode, reusing native
 scheduling, isolated complete prefills, MegaTree construction, Target verification
 and state commit. Deployment calibration prepares a cached budget table. Real
-calibration and independent performance confirmation remain pending; V1 results
-do not establish a V2 gain.
+calibration and same-source development replay have completed; independent
+performance confirmation remains pending. V1 results do not establish a V2 gain.
+
+This lane is a controlled CSV continuous local-engine replay through
+`run_continuous.py`. Its qualification covers the declared model, hardware and
+load contract; HTTP serving and other models need their own qualification. The
+normal user path remains the calibration-plan entry and the existing ON/profile
+automatic mode. Internal calibration and transition modes are not additional
+user controls. OFF retains the actual customer default48; a separate customer
+cap/default24 condition uses its own explicit reference24 and calibration. All
+roles use the same BF16 TP2 startup warmup, multimodal configuration and frozen
+execution environment.
 
 ## Dependencies and scope
 
 This is an increment on [AMTB V1](https://github.com/LucianWQZ/vllm-ascend/pull/2)
 and its [tree runtime prerequisite](https://github.com/LucianWQZ/vllm-ascend/pull/1).
-Its PR base is `feat/amtb-dynamic-tree-v1`. Use public core commit
-`c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15` and the existing
-`patches/amtb/vllm-c410-prefill-isolation.patch` and
-`patches/amtb/vllm-c410-calibration-pool-cap.patch`, following the
+Its PR base is `feat/amtb-dynamic-tree-v1`. The live-reclaim lane is pinned to
+companion core `84a26fbf650a85227320158d42d4c376ebeb560a`: public core
+`c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15` plus all three companion patches
+listed below. The complete three-patch projection reproduces the five changed
+core files at that pinned commit. A matching package version alone does not
+establish this source identity. Follow the
 [runtime installation guide](tree_speculation.md#install-the-pinned-core) and
 [AMTB installation instructions](adaptive_tree_budgets.md#installation).
 
-For a fresh core checkout at that commit, check and apply both companion patches
-from the plugin checkout before the normal editable core installation:
+For a fresh core checkout at `c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15`,
+check and apply all three patches from the plugin checkout before the normal
+editable core installation:
 
 ```bash
 git -C ../vllm-core rev-parse HEAD
 git -C ../vllm-core apply --check \
   "$PWD/patches/amtb/vllm-c410-prefill-isolation.patch" \
-  "$PWD/patches/amtb/vllm-c410-calibration-pool-cap.patch"
+  "$PWD/patches/amtb/vllm-c410-calibration-pool-cap.patch" \
+  "$PWD/patches/amtb/vllm-c410-live-reclaim-post-step.patch"
 git -C ../vllm-core apply \
   "$PWD/patches/amtb/vllm-c410-prefill-isolation.patch" \
-  "$PWD/patches/amtb/vllm-c410-calibration-pool-cap.patch"
-git -C ../vllm-core diff --stat -- vllm/v1/core/sched/scheduler.py \
-  vllm/v1/core/kv_cache_planning.py tests/v1/core/test_kv_cache_planning.py
+  "$PWD/patches/amtb/vllm-c410-calibration-pool-cap.patch" \
+  "$PWD/patches/amtb/vllm-c410-live-reclaim-post-step.patch"
+git -C ../vllm-core diff c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15 --stat -- \
+  vllm/v1/core/sched/scheduler.py vllm/v1/core/kv_cache_planning.py \
+  tests/v1/core/test_kv_cache_planning.py vllm/v1/engine/core.py vllm/v1/outputs.py
+sha256sum patches/amtb/vllm-c410-prefill-isolation.patch \
+  patches/amtb/vllm-c410-calibration-pool-cap.patch \
+  patches/amtb/vllm-c410-live-reclaim-post-step.patch
 ```
 
-The expected changes are two native scheduler control sites, the planner memory
-bound, and its tests. These are source changes on top of `c410`; recording only
-`git rev-parse HEAD` omits them. Keep the patch identities or the actual diff with
-run evidence. If an existing checkout already contains a patch, use
-`git apply --reverse --check /path/to/that.patch` to check that state without
+The expected changes are the two native scheduler control sites, planner memory
+bound and tests, owning EngineCore settled-step callback, and host capacity
+nomination field in `DraftTokenIds`. The last two require the third patch. These
+are source changes on top of `c410`; recording only its unchanged HEAD omits
+them. Keep the exact core commit, all three patch hashes and actual diff with run
+evidence. A checkout already at the pinned companion commit needs no second
+application. For an existing patched checkout, use
+`git apply --reverse --check /path/to/that.patch` to check each patch without
 modifying it; do not apply it twice or reset existing work.
 
 The second patch checks an explicitly requested state-pool limit against the
@@ -46,8 +68,10 @@ also binds the actual allocated pool count.
 
 The development lane is Ascend A3, Qwen3.8-27B + DFlash2, BF16, TP2, greedy
 single-output text, eager/synchronous execution, context/scheduling limit 2048,
-no chunked prefill or prefix cache, `max_num_seqs` in 1..8, Mamba cache mode
-`none` and ReplaySSM disabled. Graph execution, cancellation, other checkpoints,
+no chunked prefill or prefix cache, Mamba cache mode `none` and ReplaySSM disabled.
+The interface accepts `max_num_seqs` in 1..8; the calibrated deployments use
+8/2176 blocks/cap48 and 4/1500 blocks/cap24. Actual R1..8 measurements do not
+qualify every possible request-limit deployment. Graph execution, cancellation, other checkpoints,
 hardware and backends are unqualified.
 
 The quantities are distinct:
@@ -62,6 +86,37 @@ The quantities are distinct:
 
 The C48 adapter mechanically permits N15/24/32/48; device qualification is
 separate. Prefills use N15. One selected N applies to the whole current proposal.
+
+Use the same per-process execution environment for CAL, DEV, profile reuse and
+every performance role, including native OFF, automatic-fixed, best-native
+fixed and any separately reported target-only AR. The measured common settings
+for this source are:
+
+```bash
+export HCCL_OP_EXPANSION_MODE="AICPU_CacheDisable"
+export FLA_USE_FAST_OPS="0"
+export OMP_NUM_THREADS="4"
+export HCCL_DETERMINISTIC="true"
+export LCCL_DETERMINISTIC="1"
+export HCCL_BUFFSIZE="1024"
+unset HCCL_ALGO
+```
+
+These settings alone did not resolve earlier initialization failures. The
+current source also warms TP2 communication before the normal model startup;
+this common change applies to every arm. Both calibration conditions and the
+first OFF/ON development replay completed on this source. The SDK failure's
+root cause and independent performance confirmation remain unresolved. Any
+later change to a recorded execution setting requires fresh same-condition
+calibration and evaluation across all roles.
+
+Keep the other startup HCCL settings fixed as well. The
+[calibration identity](adaptive_tree_budget_calibration.md#startup-reuse-and-online-lookup)
+records seven execution settings and seventeen native core files. An unset
+setting and an explicit value, including an empty string, are distinct. These
+settings are part of every arm's execution cost; do not subtract their cost
+from ON or compare against a differently configured OFF process. They describe
+this lane and do not establish support for other hardware or communication modes.
 
 ## Public switch and lifecycle
 
@@ -104,9 +159,31 @@ new allocations leave native state unchanged and allow resident decode progress.
 The scheduler passes its remaining waiting-prefill count through the existing
 host batch metadata. Positive or unknown waiting pressure selects the profile's
 conservative fallback, allowing narrow requests to enter before residents grow.
-Previously retained wide peaks still require native retirement before reuse.
-Failures after mutation latch the engine; switch modes/profiles or recover using
-a fresh engine.
+Retained wide peaks remain owned until native retirement or a validated live
+transition releases its proven tail. Lowering the selected budget alone never
+releases that ownership. Failures after mutation latch the engine; recovery
+requires a fresh engine. Profiles are checked after attention/resource
+initialization and before ready. A source/resource/profile mismatch fails
+startup; callers may start a fresh OFF engine or recalibrate offline. There is
+no automatic rollback, hot mode switch, or silent profile fallback.
+
+Live reclaim defaults to disabled. A calibrated continuous MegaTree profile
+explicitly records `resource_limits.live_reclaim_enabled`; the runner restores
+that policy from the validated profile. Enabled profiles must include a measured
+N15 fallback. The supported nomination considers retained N24/32/48 tails only
+after actual waiting-allocation or draft-capacity pressure and narrow execution.
+Release then requires fresh actual N15/M16 Target commits on both TP workers,
+matching request/slot/publication ownership, no stale wide pending proposal,
+settled worker state, and the complete table/fence protocol. Host lengths only
+nominate a candidate and never authorize freeing pages.
+
+The enabled full-ON scheduler performs host bookkeeping at each settled engine
+step even when no release completes. After real pressure activates the worker
+observer, it tracks subsequent actual prepare/commit metadata. This normal
+bookkeeping, observer work and any service-time RPC, table readback,
+synchronization or transition work are included in ON's hot wall time. They are
+not deducted as diagnostics. Constructor, warmup and one-time calibration costs
+remain separately reported.
 
 Calibrated growth requires two consecutive decode proposals with the same live
 request generations and legal preferred action. Prefill, unknown/positive queue
@@ -134,7 +211,8 @@ python benchmarks/amtb/run_continuous.py \
   --model /path/to/Qwen3.8-27B --draft /path/to/Qwen3.8-27B-DFlash2 \
   --load-plan continuous-dev/load_plan_closed_m8.json \
   --warmup-file continuous-dev/warmup_requests.json --warmup-requests 8 \
-  --max-num-seqs 8 --context 2048 --output continuous-off \
+  --max-num-seqs 8 --context 2048 --num-gpu-blocks 2176 \
+  --hard-budget-cap 48 --output continuous-off \
   --amtb OFF --native-budget 48
 ```
 
@@ -145,6 +223,12 @@ added. For a fixed diagnostic, use a fresh output directory, replace
 `--amtb OFF` with `--amtb ON`, and add `--fixed-budget 15`; retain
 `--native-budget 48`. For calibrated ON,
 use `--amtb ON --calibration-profile profile.json` without `--fixed-budget`.
+Keep the same explicit pool, cap and request limit as the calibration profile;
+the runner does not infer them from the file. The example above matches the
+main condition. The second condition instead requires the m4 plan,
+`--max-num-seqs 4 --num-gpu-blocks 1500 --hard-budget-cap 24` and its own profile.
+Native OFF rejects an action above an explicit cap; it never silently reduces
+the requested native budget to fit.
 [Calibration instructions](adaptive_tree_budget_calibration.md) explain bounded
 collection, full-output qualification, profile generation and startup reuse.
 
@@ -154,7 +238,9 @@ arrivals independent of completion. Custom replay accepts `--requests` with an
 ordered `--arrivals` list of `{"group": "request-id", "at_s": 0.0}` entries.
 The m4 plans use four request slots with the same backend/context, a separate
 resource condition. They do not qualify different context strata.
-`--target-only` constructs AR without a drafter/tree; device qualification is pending.
+`--target-only` constructs AR without a drafter/tree. One high-load development
+reference completed with matching full CSV outputs; it does not qualify other
+tasks or execution modes.
 
 For a separately declared fixed injection window, add `--injection-window 20`
 to each arm and use fresh output directories. The runner stops admitting requests
@@ -175,12 +261,27 @@ Hot service time includes rendering/enqueue through final delivery and TP drain.
 Cold loading, warmup and calibration costs are separate. Client chunk overlap
 does not establish per-token latency or worker lifecycle correctness.
 
-Development device checks exercised replacement, slot reuse and constrained fixed
-actions. Calibrated-policy acceptance remains pending. Compare fresh OFF/ON
-services with identical source, input/arrivals, capacity, mode and timing; retain
-failures and check full IDs/EOS. Report complete-service throughput/latency and
-best-static comparisons separately. Independent services, real profile
-reuse/invalidation and performance evidence remain required before merge readiness.
+Qualification belongs to the exact measured plugin/core bytes, profile,
+resources and workload. Historical device checks from another revision do not
+qualify this source. Compare fresh OFF/ON services with identical input/arrivals,
+external resource controls, execution mode and timing; retain failures and check
+full IDs/EOS/finish. Report complete-service throughput/latency and best-static
+comparisons separately. Source-matched CAL/DEV, real profile reuse/invalidation
+and independent confirmation are required for a supported performance claim.
+
+A deployment profile hashes its actual backend and core implementation files;
+it does not identify them solely by a package version or git HEAD. A later
+documentation-only release must record both measured and published heads,
+verify every identity-file byte is unchanged, and retain a minimal real
+regression on the published source. That source-equivalence check does not
+constitute a new independent performance confirmation.
+
+Product gain versus native OFF and incremental advantage over an independently
+selected fixed action are separate results. Automatic selection may legitimately
+choose one stable N; that alone does not demonstrate a benefit from dynamic
+switching. Controlled CSV results do not qualify GSM. Until the declared GSM
+full-output contract passes on the measured source, its qualified gain remains
+`null`; answer-only agreement or partial token prefixes cannot replace it.
 
 ## Recompute an offline comparison
 
@@ -243,13 +344,31 @@ Save one JSON contract with schema `continuous-confirmation-contract-v1`:
 {
   "reference": {"amtb":"OFF", "native_budget":48, "fixed_budget":null, "calibration_profile":null},
   "candidate": {"amtb":"ON", "native_budget":48, "fixed_budget":null, "calibration_profile":"profile.json"},
-  "auto_selected_fixed": {"amtb":"ON", "native_budget":48, "fixed_budget":24, "calibration_profile":null},
+  "auto_selected_fixed": {"amtb":"ON", "native_budget":48, "fixed_budget":32, "calibration_profile":null},
   "best_native_fixed": {"amtb":"OFF", "native_budget":24, "fixed_budget":null, "calibration_profile":null}
 }
 ```
 
+The four roles validate their actual worker policy before cross-arm resource
+comparison:
+
+| Role | Actual control | Live reclaim worker policy |
+| --- | --- | --- |
+| `reference` | Native OFF at its declared physical C | `false/disabled` |
+| `candidate` | Calibrated ON/C48, no fixed action | Profile-enabled `true/auto` for this lane |
+| `auto_selected_fixed` | ON/C48, CAL-selected fixed action, no profile | `false/disabled` |
+| `best_native_fixed` | Native OFF at its selected physical C | `false/disabled` |
+
+Fixed CAL collection is a separate role: `live_reclaim: true` in the collection
+plan yields `true/fixed_calibration` on fixed candidates, with no automatic
+observer; its native reference remains `false/disabled`. These measurements
+prepare a live-enabled profile and do not turn auto-fixed into dynamic ON.
+The common execution environment above applies to all of these roles.
+Only the validated policy flag and declared tree cap are projected for formal
+cross-arm physical resource comparison; every other limit remains equal.
+
 Declare `orders` as the four role names followed by their exact reverse. ON
-fixed24 keeps C48 and a fixed decode preference with legal prefill/capacity
+fixed32 keeps C48 and a fixed decode preference with legal prefill/capacity
 fallback; native24 is OFF/C24. Only a truly identical best-native/reference may
 explicitly reuse data with `"best_native_fixed":{"same_as":"reference"}`.
 
@@ -273,22 +392,31 @@ share one engine per arm/repetition;20s window services use a separate engine.
 Every engine warms eight independent requests and uses `--repeats 1`.
 
 Use the same exclusive legal TP2 pair/environment for every ordered command.
-Existing launchers can consume each `argv`; a minimal serial recipe, run from
-inside the suite directory, is:
+Freeze and retain the actual launch environment alongside the contract and
+COMMAND/EXIT receipts; the generated argv does not assign these environment
+variables. Existing launchers can consume each `argv`; a minimal serial recipe,
+run from inside the suite directory, is:
 
 ```python
-import json, pathlib, subprocess, time
+import json, os, pathlib, subprocess, time
 root = pathlib.Path.cwd()
 jobs = json.loads((root / "commands.json").read_text())
 manifest = json.loads((root / "manifest.json").read_text())
 entry = root / manifest["sources"]["ascend"]["root"] / "benchmarks/amtb/confirm_continuous.py"
+env = os.environ.copy()  # Keep the same legal TP2 pair and other frozen settings.
+# These settings are shared by every measured arm and bound into the profile.
+env.pop("HCCL_ALGO", None)
+env.update(HCCL_OP_EXPANSION_MODE="AICPU_CacheDisable",
+           FLA_USE_FAST_OPS="0", OMP_NUM_THREADS="4",
+           HCCL_DETERMINISTIC="true", LCCL_DETERMINISTIC="1",
+           HCCL_BUFFSIZE="1024")
 for job in jobs:
-    subprocess.run([job["argv"][0], str(entry), "--check", "--suite", str(root)], check=True)
+    subprocess.run([job["argv"][0], str(entry), "--check", "--suite", str(root)], check=True, env=env)
     folder = root / job["directory"]
     folder.mkdir(parents=True, exist_ok=False)
     started = time.time()
     with (folder / "stdout.log").open("xb") as log:
-        run = subprocess.run(job["argv"], cwd=root, stdout=log, stderr=subprocess.STDOUT)
+        run = subprocess.run(job["argv"], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
     with (root / job["exit"]).open("x") as out:
         json.dump(dict(argv=job["argv"], returncode=run.returncode,
                        started_at=started, ended_at=time.time()), out)
@@ -312,3 +440,22 @@ Different accepted sets never enter primary totals. Open wall includes arrival
 gaps. Cold constructor, warmup, process time and one-time calibration cost are
 separate; this tool measures neither calibration cost nor token ITL. Retain the
 source checkout and recorded source paths for strict imported-source checks.
+
+## Final-source qualification status
+
+These states describe the measured P4 runtime. A CPU check or configured
+whitelist does not replace actual lifecycle, calibration or independent
+confirmation. Final publication also requires a source readback and regression.
+
+| Acceptance field | Status |
+| --- | --- |
+| `continuous_lifecycle_correct` | Validated for controlled CSV DEV joins, retirement, reuse and forced reclaim/regrowth |
+| `calibration_and_profile_reuse_validated` | PENDING |
+| `product_off_on_gain_confirmed` | PENDING |
+| `dynamic_incremental_advantage_confirmed` | PENDING |
+| `validated_backend_and_hardware_scope` | MegaTree, Ascend910_9382 local-SIO TP2, BF16 greedy eager; controlled CSV only |
+| `delivery_ready_for_declared_scope` | PENDING |
+
+GSM qualified gain remains `null`: the current source still forks on problem
+6145 across native budgets. Development point estimates do not establish an
+independent service gain or a general-task correctness claim.
