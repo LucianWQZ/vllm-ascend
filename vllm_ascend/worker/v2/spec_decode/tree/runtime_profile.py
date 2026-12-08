@@ -96,6 +96,8 @@ def backend_source_files(tree: Path) -> tuple[Path, ...]:
                 "core/tree_scheduler.py",
                 "core/tree_prefill.py",
                 "worker/v2/model_runner.py",
+                "worker/worker.py",
+                "ascend_config.py",
                 "worker/v2/input_batch.py",
                 "worker/v2/states.py",
                 "worker/v2/attn_utils.py",
@@ -125,6 +127,8 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
     core_files = tuple(
         core_root / path
         for path in (
+            "v1/engine/core.py",
+            "v1/outputs.py",
             "v1/core/sched/scheduler.py",
             "v1/core/sched/output.py",
             "v1/core/kv_cache_manager.py",
@@ -174,6 +178,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "max_model_len": config.model_config.max_model_len,
             "max_num_seqs": config.scheduler_config.max_num_seqs,
             "num_blocks": kv_cache_config.num_blocks,
+            "live_reclaim_enabled": bool(getattr(tree_config, "amtb_live_reclaim", False)),
         },
         "workload": WORKLOAD_SCOPE,
     }

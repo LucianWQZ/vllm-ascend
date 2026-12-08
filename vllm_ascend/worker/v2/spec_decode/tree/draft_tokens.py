@@ -77,6 +77,10 @@ class TreeDraftTokensHandler(DraftTokensHandler):
                     ):
                         raise RuntimeError("AMTB publication changed before scheduler consumption")
                 result = super().get_draft_tokens()
+                if result is not None and getattr(
+                    getattr(self.speculator, "tree_config", None), "amtb_live_reclaim", False
+                ):
+                    result.draft_capacity_limited = controller.draft_capacity_limited
                 self._pending_counts.clear()
                 return result
             except Exception:

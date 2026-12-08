@@ -139,6 +139,16 @@ PUBLIC_READER = SimpleNamespace(
 
 
 class ConfirmationTests(unittest.TestCase):
+    def test_reclaim_contract_keeps_fixed_references_disabled(self):
+        configured = profile()
+        configured["identity"]["resource_limits"]["live_reclaim_enabled"] = True
+        self.assertEqual(confirmation.reclaim_control("candidate", configured), (True, "auto"))
+        for role in ("reference", "auto_selected_fixed", "best_native_fixed"):
+            self.assertEqual(confirmation.reclaim_control(role, configured), (False, "disabled"))
+        configured["identity"]["resource_limits"]["live_reclaim_enabled"] = "true"
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            confirmation.reclaim_control("candidate", configured)
+
     def test_default_has_no_file_io_import_or_request_draw(self):
         with (
             patch.object(Path, "read_text", side_effect=AssertionError("Unexpected read")),
@@ -443,6 +453,8 @@ class ConfirmationTests(unittest.TestCase):
 
     def test_load_job_preserves_actual_on_mode_and_requires_successful_exit(self):
         job = next(job for job in commands()[0] if job["role"] == "auto_selected_fixed")
+        frozen_profile = profile()
+        frozen_profile["identity"]["resource_limits"]["live_reclaim_enabled"] = True
         worker = dict(
             amtb="ON",
             profile="continuous_v2",
@@ -453,17 +465,20 @@ class ConfirmationTests(unittest.TestCase):
             target_graphs=0,
             tree_graphs=0,
             failed=False,
+            live_reclaim_enabled=False,
+            live_reclaim_control_mode="disabled",
             continuous_lifecycle=dict(fixed_budget=24),
         )
         raw = dict(args=job["expected_args"], loaded_worker_identity=[dict(worker, rank=0), dict(worker, rank=1)])
         receipt = dict(argv=job["argv"], returncode=0, started_at=1, ended_at=2)
         loaded = arm("full_set")
-        loaded.update(identity=profile()["identity"], controls=dict(gpu_memory_utilization=0.85))
+        loaded.update(identity=copy.deepcopy(frozen_profile["identity"]), controls=dict(gpu_memory_utilization=0.85))
+        loaded["identity"]["resource_limits"]["live_reclaim_enabled"] = False
         reader = SimpleNamespace(load_arm=Mock(return_value=loaded))
 
         def read(path):
             return copy.deepcopy(
-                profile() if path.name == "profile.json" else receipt if path.name == "exit.json" else raw
+                frozen_profile if path.name == "profile.json" else receipt if path.name == "exit.json" else raw
             )
 
         known = {}
@@ -471,6 +486,24 @@ class ConfirmationTests(unittest.TestCase):
             confirmation.load_job(job, Path("fixture-suite"), dict(units=units()), reader, known)
             self.assertEqual(reader.load_arm.call_args.args[1:3], ("ON", Path("fixture-suite/unit_00")))
             self.assertIs(reader.load_arm.call_args.args[3], known)
+            first = raw["loaded_worker_identity"][0]
+            for field in ("live_reclaim_enabled", "live_reclaim_control_mode"):
+                saved = first.pop(field)
+                with self.assertRaisesRegex(ValueError, "missing or invalid"):
+                    confirmation.load_job(job, Path("fixture-suite"), dict(units=units()), reader, known)
+                first[field] = saved
+            first["live_reclaim_enabled"] = 0
+            with self.assertRaisesRegex(ValueError, "missing or invalid"):
+                confirmation.load_job(job, Path("fixture-suite"), dict(units=units()), reader, known)
+            first["live_reclaim_enabled"] = False
+            raw["loaded_worker_identity"][0]["live_reclaim_enabled"] = True
+            with self.assertRaisesRegex(ValueError, "reclaim control"):
+                confirmation.load_job(job, Path("fixture-suite"), dict(units=units()), reader, known)
+            raw["loaded_worker_identity"][0]["live_reclaim_enabled"] = False
+            loaded["identity"]["resource_limits"]["live_reclaim_enabled"] = True
+            with self.assertRaisesRegex(ValueError, "frozen calibration identity"):
+                confirmation.load_job(job, Path("fixture-suite"), dict(units=units()), reader, known)
+            loaded["identity"]["resource_limits"]["live_reclaim_enabled"] = False
             receipt["returncode"] = 1
             with self.assertRaisesRegex(ValueError, "shutdown"):
                 confirmation.load_job(job, Path("fixture-suite"), dict(units=units()), reader, known)

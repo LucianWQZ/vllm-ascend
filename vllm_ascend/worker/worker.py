@@ -454,6 +454,12 @@ class NPUWorker(WorkerBase):
         self.model_runner.reset_lora_state()
         self._weight_update_active = False
 
+    def amtb_live_reclaim(self, **kwargs) -> dict:
+        """Run a pressure-triggered all-TP tail transition by registered name."""
+        from vllm_ascend.worker.v2.spec_decode.tree.live_reclaim import worker_live_reclaim
+
+        return worker_live_reclaim(self, **kwargs)
+
     def tree_speculation_status(self, synchronize: bool = False) -> dict:
         """Inspect native tree retirement and optionally drain this TP device."""
         from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import tree_speculation_status

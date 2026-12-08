@@ -48,6 +48,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         raise ValueError("Tree runtime status requires an initialized native tree worker")
     handler = runner.draft_tokens_handler
     controller = getattr(spec, "adaptive_budget", None)
+    reclaim = getattr(runner, "_live_reclaim", None)
 
     def counts():
         return dict(
@@ -56,6 +57,8 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
             pending_draft_tokens=len(handler._draft_tokens_by_req),
             active_proposal=controller is not None and controller.active is not None,
             unconsumed_proposal=controller is not None and controller.completed is not None,
+            reclaim_transition_active=reclaim is not None and reclaim.transition_state()["active"],
+            reclaim_poisoned=reclaim is not None and reclaim.failed,
         )
 
     before = counts()
@@ -80,6 +83,14 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
             None if getattr(spec.tree_builder, "capabilities", None) is None else asdict(spec.tree_builder.capabilities)
         ),
         profile=config.amtb_profile,
+        live_reclaim_enabled=bool(getattr(config, "amtb_live_reclaim", False)),
+        live_reclaim_control_mode=(
+            "auto"
+            if getattr(config, "amtb_live_reclaim", False) and controller.profile is not None
+            else "fixed_calibration"
+            if getattr(config, "amtb_live_reclaim", False)
+            else "disabled"
+        ),
         calibration_identity=getattr(spec, "calibration_identity", None),
         calibration_identity_error=getattr(spec, "calibration_identity_error", None),
         calibration_identity_prepare_s=getattr(spec, "calibration_identity_prepare_s", None),
@@ -92,7 +103,8 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         eager=bool(runner.model_config.enforce_eager and runner.speculative_config.enforce_eager),
         target_graphs=len(runner.cudagraph_manager.graphs),
         tree_graphs=len(spec._tree_graphs),
-        failed=bool(controller is not None and controller.failed),
+        failed=bool(controller is not None and controller.failed or reclaim is not None and reclaim.failed),
+        reclaim_transition=None if reclaim is None else reclaim.transition_state(),
         synchronize_calls=int(synchronize),
         native_idle_before_synchronize=not any(before.values()),
         native_idle_after_synchronize=not any(after.values()),

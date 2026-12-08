@@ -392,6 +392,23 @@ def _production_chain(mode="ON", profile="finite8_15_32_v1", fixed_budget=15):
 
 
 class TestActualAdaptivePublication(unittest.TestCase):
+    def test_capacity_nomination_uses_existing_draft_publication_and_does_not_change_tokens(self):
+        chain = _production_chain(profile="continuous_v2", fixed_budget=24)
+        chain.speculator.tree_config.amtb_live_reclaim = True
+        chain.speculator.adaptive_budget.configure_capacity(625)
+        residents = {}
+        for index in range(3):
+            req = f"r{index}"
+            residents[req] = index
+            self.step(chain, residents, prefill=True, batch_mapping={req: index})
+            result = self.consume(chain)
+            self.assertFalse(result.draft_capacity_limited)
+        self.step(chain, residents)
+        result = self.consume(chain)
+        self.assertTrue(result.draft_capacity_limited)
+        self.assertEqual([len(row) for row in result.draft_token_ids], [15, 15, 15])
+        self.assertTrue(all(len(request.spec_token_ids) == 15 for request in chain.scheduler.requests.values()))
+
     def native_layout(self, rows, capacity):
         return SimpleNamespace(
             tokens=_MetadataTensor((rows, capacity), "int64"),
@@ -585,11 +602,13 @@ class TestActualAdaptivePublication(unittest.TestCase):
         validate = namespace["TreeSpecConfig"].validate_runtime
         cfg = SimpleNamespace(
             amtb="ON",
+            backend="megatree",
             amtb_profile="finite8_15_32_v1",
             budget=48,
             amtb_fixed_budget=None,
             amtb_max_budget=None,
             amtb_calibration_profile=None,
+            amtb_live_reclaim=False,
         )
         spec = SimpleNamespace(
             draft_model_config=SimpleNamespace(architectures=["DFlash2DraftModel"]),
@@ -625,6 +644,14 @@ class TestActualAdaptivePublication(unittest.TestCase):
         )
         with patch.dict(sys.modules, {"torch": chain.torch}):
             validate(cfg, runtime)
+            cfg.amtb_live_reclaim = True
+            with self.assertRaisesRegex(ValueError, "continuous MegaTree"):
+                validate(cfg, runtime)
+            cfg.amtb_live_reclaim = False
+            previous_profile = cfg.amtb_profile
+            cfg.amtb_profile, cfg.amtb_fixed_budget, cfg.amtb_live_reclaim = "continuous_v2", 24, True
+            validate(cfg, runtime)
+            cfg.amtb_profile, cfg.amtb_fixed_budget, cfg.amtb_live_reclaim = previous_profile, None, False
             for capacity in (15, 24, 32, 48):
                 cfg.amtb, cfg.budget = "OFF", capacity
                 validate(cfg, runtime)

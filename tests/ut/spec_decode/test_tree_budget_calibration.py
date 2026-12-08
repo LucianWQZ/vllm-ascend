@@ -39,7 +39,12 @@ def identity():
         "attention_backend": "unit-test-attention",
         "execution_mode": "eager",
         "runtime_versions": {"torch": "unit-test-version"},
-        "resource_limits": {"max_model_len": 2048, "max_num_seqs": 8, "max_tree_budget": 48},
+        "resource_limits": {
+            "max_model_len": 2048,
+            "max_num_seqs": 8,
+            "max_tree_budget": 48,
+            "live_reclaim_enabled": False,
+        },
         "workload": "unit-test-csv-family",
     }
 
@@ -59,6 +64,25 @@ def fixtures():
 
 
 class TestTreeBudgetCalibration(unittest.TestCase):
+    def test_reclaim_enable_identity_rejects_cross_flag_profile_reuse(self):
+        configured = identity()
+        configured["resource_limits"]["live_reclaim_enabled"] = True
+        bands, rows = fixtures()
+        profile, _ = C.calibrate_profile(configured, C.megatree_capabilities(48), bands, rows, fallback_budget=15)
+        C.BudgetProfile.from_dict(profile.to_dict(), configured, profile.capabilities)
+        unsupported = profile.to_dict()
+        unsupported["fallback_budget"] = 32
+        with self.assertRaisesRegex(ValueError, "measured N15"):
+            C.BudgetProfile.from_dict(unsupported, configured, profile.capabilities)
+        disabled = copy.deepcopy(configured)
+        disabled["resource_limits"]["live_reclaim_enabled"] = False
+        with self.assertRaisesRegex(ValueError, "identity mismatch"):
+            C.BudgetProfile.from_dict(profile.to_dict(), disabled, profile.capabilities)
+        for wrong in (1, "true", None):
+            disabled["resource_limits"]["live_reclaim_enabled"] = wrong
+            with self.assertRaisesRegex(ValueError, "must be a bool"):
+                C._identity_json(disabled)
+
     def profile(self, **kwargs):
         bands, rows = fixtures()
         return C.calibrate_profile(identity(), C.megatree_capabilities(48), bands, rows, fallback_budget=15, **kwargs)
@@ -209,6 +233,8 @@ class TestDeploymentIdentity(unittest.TestCase):
         kernels = _ROOT / "vllm_ascend/ops/triton/spec_decode/tree"
         self.assertEqual({path for path in paths if path.parent == kernels}, set(kernels.glob("*.py")))
         self.assertIn(_ROOT / "vllm_ascend/worker/v2/model_states/tree_mamba_hybrid.py", paths)
+        self.assertIn(_ROOT / "vllm_ascend/worker/worker.py", paths)
+        self.assertIn(_ROOT / "vllm_ascend/ascend_config.py", paths)
         self.assertEqual(len(paths), len(set(paths)))
         self.assertTrue(all(path.is_file() for path in paths))
 
@@ -231,6 +257,7 @@ class TestDeploymentIdentity(unittest.TestCase):
             C.BudgetProfile.from_dict(profile.to_dict(), configured, profile.capabilities)
             changed_files = [path for path in paths if path.parent.name == "tree" and "/ops/" in str(path)]
             changed_files.append(root / "worker/v2/model_states/tree_mamba_hybrid.py")
+            changed_files.extend((root / "worker/worker.py", root / "ascend_config.py"))
             for changed in changed_files:
                 with self.subTest(changed=changed.relative_to(root)):
                     content = changed.read_bytes()

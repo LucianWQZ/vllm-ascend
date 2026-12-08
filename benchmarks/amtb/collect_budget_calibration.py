@@ -197,6 +197,9 @@ def collect(args):
     module = reduction.calibration_module()
     plan = read(args.plan)
     backend = module.tree_backend(plan.get("backend", "megatree"))
+    live_reclaim = plan.get("live_reclaim", False)
+    require(type(live_reclaim) is bool, "live_reclaim must be a bool")
+    require(not live_reclaim or backend.name == "megatree", "Live reclaim calibration requires MegaTree")
     caps = backend.capabilities(48)
     native_caps = module.tree_backend().capabilities(48)
     require(
@@ -338,6 +341,8 @@ def collect(args):
             ]
             if budget is not None:
                 argv.extend(("--fixed-budget", str(budget), "--hard-budget-cap", str(hard_budget_cap)))
+                if live_reclaim:
+                    argv.append("--live-reclaim")
             if pool_blocks is not None:
                 argv.extend(("--num-gpu-blocks", str(pool_blocks)))
             journal = {"budget": budget, "remaining_deadline_s": remaining}
@@ -405,6 +410,10 @@ def collect(args):
                     "Reference and calibration model/runtime/source contracts differ",
                 )
                 identity = discovered
+                require(
+                    identity["resource_limits"]["live_reclaim_enabled"] == live_reclaim,
+                    "Calibration reclaim enable identity differs",
+                )
             require(len(raw["services"]) == len(loads) * repeats, "All planned services must finish")
             for index, service in enumerate(raw["services"]):
                 name = service.get("band")

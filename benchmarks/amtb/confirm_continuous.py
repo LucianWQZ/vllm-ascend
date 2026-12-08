@@ -519,14 +519,28 @@ def load_job(job, suite, manifest, public, known):
         "Actual runner action changed",
     )
     arm = public.load_arm(raw_path, job["expected_args"]["amtb"], suite / unit["directory"], known)
-    expected_identity = read(suite / "profile.json")["identity"]
+    profile = read(suite / "profile.json")
+    enabled, control_mode = reclaim_control(job["role"], profile)
+    expected_identity = profile["identity"]
     expected_identity["resource_limits"]["max_tree_budget"] = (
         job["expected_args"]["hard_budget_cap"] or job["expected_args"]["native_budget"]
     )
+    if "live_reclaim_enabled" in expected_identity["resource_limits"]:
+        expected_identity["resource_limits"]["live_reclaim_enabled"] = enabled
     require(arm["identity"] == expected_identity, "Actual deployment differs from the frozen calibration identity")
     require(arm["controls"]["gpu_memory_utilization"] == 0.85, "Memory fraction changed")
     check_loaded_sources(arm, manifest, suite)
     for worker in raw["loaded_worker_identity"]:
+        if "live_reclaim_enabled" in expected_identity["resource_limits"]:
+            require(
+                type(worker.get("live_reclaim_enabled")) is bool and "live_reclaim_control_mode" in worker,
+                "Actual reclaim control fields are missing or invalid",
+            )
+        require(
+            worker.get("live_reclaim_enabled", False) is enabled
+            and worker.get("live_reclaim_control_mode", "disabled") == control_mode,
+            "Actual reclaim control differs from the frozen arm role",
+        )
         require(
             worker["amtb"] == job["expected_args"]["amtb"]
             and worker["profile"] == job["expected_args"]["amtb_profile"]
@@ -550,12 +564,25 @@ def load_job(job, suite, manifest, public, known):
     return arm
 
 
+def reclaim_control(role, profile):
+    """Full ON owns online control; fixed and native references keep it disabled."""
+    require(role in ROLES, "Unknown confirmation arm")
+    configured = profile["identity"]["resource_limits"].get("live_reclaim_enabled", False)
+    require(type(configured) is bool, "Profile reclaim enable must be a bool")
+    enabled = configured and role == "candidate"
+    return enabled, "auto" if enabled else "disabled"
+
+
 def paired_services(left, right, batch, public):
     def scope(arm):
         identity = arm["identity"]
         return (
             {k: v for k, v in identity.items() if k != "resource_limits"},
-            {k: v for k, v in identity["resource_limits"].items() if k != "max_tree_budget"},
+            {
+                k: v
+                for k, v in identity["resource_limits"].items()
+                if k not in ("max_tree_budget", "live_reclaim_enabled")
+            },
             arm["controls"],
             {k: v for k, v in arm["sources"].items() if k != "files"},
             sorted(item["sha256"] for item in arm["sources"]["files"]),

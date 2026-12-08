@@ -57,7 +57,11 @@ def _identity_json(identity: Mapping) -> str:
     if not {"max_model_len", "max_num_seqs", "max_tree_budget"} <= set(limits):
         raise ValueError("Resource identity needs max_model_len, max_num_seqs and max_tree_budget")
     for name, value in limits.items():
-        _positive_int(value, name)
+        if name == "live_reclaim_enabled":
+            if type(value) is not bool:
+                raise ValueError("live_reclaim_enabled must be a bool")
+        else:
+            _positive_int(value, name)
     return json.dumps(dict(identity), sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
@@ -378,6 +382,8 @@ def _validate_profile(profile: BudgetProfile) -> None:
     identity = json.loads(profile.identity_json)
     _identity_json(identity)
     hard_limit = identity["resource_limits"]["max_tree_budget"]
+    if identity["resource_limits"].get("live_reclaim_enabled", False) and profile.fallback_budget != 15:
+        raise ValueError("Live reclaim requires the measured N15 safe fallback")
     if profile.limits != _resource_limits(identity):
         raise ValueError("Cached limits differ from the deployment identity")
     if profile.selection_basis not in ("complete-service-calibration", "cost-only-conservative"):

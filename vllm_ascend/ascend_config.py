@@ -412,6 +412,7 @@ class TreeSpecConfig:
     amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
     amtb_max_budget: Literal[15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
+    amtb_live_reclaim: bool = Field(default=False, strict=True)
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         if getattr(self, "backend", "megatree") != "megatree":
@@ -460,6 +461,14 @@ class TreeSpecConfig:
         if self.amtb_calibration_profile is not None:
             if self.amtb != "ON" or self.amtb_profile != "continuous_v2" or self.amtb_fixed_budget is not None:
                 raise ValueError("A calibration profile requires continuous AMTB ON without a fixed action")
+        if getattr(self, "amtb_live_reclaim", False) and (
+            self.amtb != "ON"
+            or self.amtb_profile != "continuous_v2"
+            or self.backend != "megatree"
+            or self.budget != 48
+            or getattr(parallel, "enable_fault_tolerance", False)
+        ):
+            raise ValueError("Live reclaim requires continuous MegaTree ON, C48, and failed-instance exit")
         if self.amtb_max_budget is not None and self.amtb_profile != "continuous_v2":
             raise ValueError("An AMTB hard budget limit is restricted to the continuous profile")
         if self.amtb_max_budget is not None and self.amtb_max_budget > self.budget:

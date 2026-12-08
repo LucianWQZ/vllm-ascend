@@ -304,6 +304,43 @@ class TestAdaptiveTreeReservation(unittest.TestCase):
     def make(self):
         return fixture(self.mamba)
 
+    def test_continuous_history_survives_reclaim_and_records_regrowth_without_another_transition(self):
+        protocol_spec = importlib.util.spec_from_file_location(
+            "_reclaim_protocol_stock_cpu", ROOT / "vllm_ascend/worker/v2/spec_decode/tree/reclaim_protocol.py"
+        )
+        protocol = importlib.util.module_from_spec(protocol_spec)
+        protocol_spec.loader.exec_module(protocol)
+        kv, helper, requests = fixture(self.mamba, pool_size=2176, continuous=True)
+        request = requests[0]
+        helper.allocate_slots(request, request.num_prompt_tokens, new_computed_blocks=kv.empty_kv_cache_blocks)
+        request.num_computed_tokens = request.num_prompt_tokens
+        request.spec_token_ids = list(range(24))
+        helper.observe_publications([request])
+        helper.allocate_slots(request, 25)
+        request.spec_token_ids = list(range(15))
+        helper.observe_publications([request])
+        host = protocol.HostReclaimProtocol.__new__(protocol.HostReclaimProtocol)
+        host.helper = helper
+        plan = dict(
+            request_id=request.request_id,
+            old_tables=[
+                [block.block_id for block in manager.req_to_blocks[request.request_id]] for manager in helper._managers
+            ],
+        )
+        self.assertEqual(len(host.trim_native(plan)), 90)
+        receipt = helper.receipt()
+        self.assertEqual(receipt["current_retained"], {request.request_id: 15})
+        self.assertEqual(receipt["historical_successful_peak"], {request.request_id: 24})
+        request.spec_token_ids = list(range(32))
+        helper.observe_publications([request])
+        helper.allocate_slots(request, 33)
+        receipt = helper.receipt()
+        self.assertEqual(receipt["current_retained"], {request.request_id: 32})
+        self.assertEqual(receipt["historical_successful_peak"], {request.request_id: 32})
+        kv.free(request)
+        helper.on_request_finished(request.request_id)
+        self.assertEqual(helper.receipt()["historical_successful_peak"], {})
+
     def admit(self, kv, helper, requests):
         helper.begin_cohort("batch", [r.request_id for r in requests])
         for request in requests:

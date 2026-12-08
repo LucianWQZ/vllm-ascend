@@ -216,6 +216,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self.hard_budget_limit = STORAGE_CAPACITY
         self.target_budget_histogram: dict[str, int] = {}
         self.capacity_fallbacks = 0
+        self.draft_capacity_limited = False
         self.upshift_holds = self.confirmed_upshifts = 0
         self._calibrated_budget = NARROW_BUDGET
         self._upshift_signature = None
@@ -329,6 +330,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
                 )
         self._require(budget is not None, "No legal resident budget remains; restart this worker")
         self.capacity_fallbacks += int(not prefill and budget < preferred)
+        self.draft_capacity_limited = not prefill and budget < preferred
         if self.profile is not None:
             budget = self._stabilize_calibrated_budget(
                 request_ids, prefill, waiting_prefills, feasible, budget, preferred

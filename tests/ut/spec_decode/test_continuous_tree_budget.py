@@ -112,6 +112,7 @@ class TestContinuousTreeBudget(unittest.TestCase):
                 if waiting == 0:
                     self.assertEqual(self.publish(controller, current, residents, residents).budget, 48)
                 self.assertEqual(controller.capacity_fallbacks, 0)
+                self.assertFalse(controller.draft_capacity_limited)
                 self.assertEqual(controller.proposal_transitions[-1][-1], None if waiting == "missing" else waiting)
         controller, current, residents = self.calibrated_waiting_case()
         current.amtb_waiting_prefills = 0
@@ -271,6 +272,7 @@ class TestContinuousTreeBudget(unittest.TestCase):
                     self.assertEqual(self.publish(controller, current, residents, residents).budget, effective)
                     self.assertEqual(matches.call_count, 2)
                 self.assertEqual(controller.capacity_fallbacks, 2 * int(effective < preferred))
+                self.assertEqual(controller.draft_capacity_limited, effective < preferred)
 
     def test_unknown_pool_does_not_authorize_growth_and_wrong_consumption_fails(self):
         controller = budget.ContinuousTreeBudget(48)
@@ -467,6 +469,8 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
             self.assertIn(ROOT / "vllm_ascend/worker/v2/input_batch.py", backend_files)
             core_root = Path(modules["vllm"].__file__).parent
             for path in (
+                "v1/engine/core.py",
+                "v1/outputs.py",
                 "v1/core/sched/output.py",
                 "v1/worker/gpu/input_batch.py",
                 "v1/worker/worker_base.py",
@@ -477,7 +481,9 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
                 self.assertIn(core_root / path, core_files)
             self.assertEqual(
                 identity["resource_limits"],
-                dict(max_tree_budget=48, max_model_len=2048, max_num_seqs=4, num_blocks=2025),
+                dict(
+                    max_tree_budget=48, max_model_len=2048, max_num_seqs=4, num_blocks=2025, live_reclaim_enabled=False
+                ),
             )
             self.assertNotIn("fixed_budget", json.dumps(identity))
             self.assertEqual(probe.call_count, 1)

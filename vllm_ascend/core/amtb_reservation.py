@@ -231,6 +231,7 @@ class AdaptiveTreeReservation:
         self._finished: set[str] = set()
         self._wide: frozenset[str] | None = None
         self._peak: dict[str, int] = {}
+        self._historical_successful_peaks: dict[str, int] = {}
         self._retired_peaks: dict[str, int] = {}
         self._ever_wide: set[str] = set()
         self._pending: dict[str, int] = {}
@@ -557,6 +558,10 @@ class AdaptiveTreeReservation:
                     "Native allocation did not retain the required state pages",
                 )
                 self._peak[request_id] = effective
+                if self._continuous:
+                    self._historical_successful_peaks[request_id] = max(
+                        effective, self._historical_successful_peaks.get(request_id, 0)
+                    )
                 if effective > NARROW_BUDGET and not self._continuous:
                     self._ever_wide.add(request_id)
                 return result
@@ -571,6 +576,7 @@ class AdaptiveTreeReservation:
                 owners = self._ledger()
                 _require(request_id not in owners, "Finished request still owns native state")
                 self._peak.pop(request_id, None)
+                self._historical_successful_peaks.pop(request_id, None)
                 self._published.pop(request_id, None)
                 self._admitted.discard(request_id)
                 self._continuous_finishes += 1
@@ -629,6 +635,8 @@ class AdaptiveTreeReservation:
                 "finished": sorted(self._finished),
                 "wide_owners": sorted(self._wide) if self._wide else [],
                 "peak": dict(self._peak),
+                "current_retained": dict(self._peak) if self._continuous else None,
+                "historical_successful_peak": dict(self._historical_successful_peaks) if self._continuous else None,
                 "pending": dict(self._pending),
                 "failed": self._failed,
                 "completed_cohorts": self._completed_cohorts,

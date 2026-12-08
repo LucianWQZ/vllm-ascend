@@ -393,6 +393,11 @@ def tree_configuration(args):
         config["amtb_fixed_budget"] = args.fixed_budget
     if args.calibration_profile:
         config["amtb_calibration_profile"] = common.read(args.calibration_profile)
+        config["amtb_live_reclaim"] = config["amtb_calibration_profile"]["identity"]["resource_limits"].get(
+            "live_reclaim_enabled", False
+        )
+    if getattr(args, "live_reclaim", False):
+        config["amtb_live_reclaim"] = True
     if args.hard_budget_cap is not None:
         config["amtb_max_budget"] = args.hard_budget_cap
     return config
@@ -537,6 +542,9 @@ def main(argv=None):
     parser.add_argument("--load-plan", help="Calibration list of {label, requests, concurrency, arrivals?}")
     parser.add_argument("--output")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
+    parser.add_argument(
+        "--live-reclaim", action="store_true", help="Internal: bind fixed calibration to live-reclaim enable identity"
+    )
     parser.add_argument(
         "--tree-backend",
         choices=tuple(backend.name for backend in backend_module().TREE_BACKENDS),
