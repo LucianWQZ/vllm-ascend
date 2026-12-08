@@ -7,7 +7,7 @@ from collections import deque
 from .reclaim_protocol import HostReclaimProtocol, WorkerReclaimProtocol, both_ranks, committed, require
 
 NARROW_BUDGET = 15
-RETAINED_BUDGETS = (24, 32)
+RETAINED_BUDGETS = (24, 32, 48)
 MAX_WAIT_MODEL_STEPS = 16
 
 

@@ -310,36 +310,51 @@ class TestAdaptiveTreeReservation(unittest.TestCase):
         )
         protocol = importlib.util.module_from_spec(protocol_spec)
         protocol_spec.loader.exec_module(protocol)
-        kv, helper, requests = fixture(self.mamba, pool_size=2176, continuous=True)
-        request = requests[0]
-        helper.allocate_slots(request, request.num_prompt_tokens, new_computed_blocks=kv.empty_kv_cache_blocks)
-        request.num_computed_tokens = request.num_prompt_tokens
-        request.spec_token_ids = list(range(24))
-        helper.observe_publications([request])
-        helper.allocate_slots(request, 25)
-        request.spec_token_ids = list(range(15))
-        helper.observe_publications([request])
-        host = protocol.HostReclaimProtocol.__new__(protocol.HostReclaimProtocol)
-        host.helper = helper
-        plan = dict(
-            request_id=request.request_id,
-            old_tables=[
-                [block.block_id for block in manager.req_to_blocks[request.request_id]] for manager in helper._managers
-            ],
-        )
-        self.assertEqual(len(host.trim_native(plan)), 90)
-        receipt = helper.receipt()
-        self.assertEqual(receipt["current_retained"], {request.request_id: 15})
-        self.assertEqual(receipt["historical_successful_peak"], {request.request_id: 24})
-        request.spec_token_ids = list(range(32))
-        helper.observe_publications([request])
-        helper.allocate_slots(request, 33)
-        receipt = helper.receipt()
-        self.assertEqual(receipt["current_retained"], {request.request_id: 32})
-        self.assertEqual(receipt["historical_successful_peak"], {request.request_id: 32})
-        kv.free(request)
-        helper.on_request_finished(request.request_id)
-        self.assertEqual(helper.receipt()["historical_successful_peak"], {})
+        for peak, regrowth in ((24, 32), (48, 48)):
+            with self.subTest(peak=peak, regrowth=regrowth):
+                kv, helper, requests = fixture(self.mamba, pool_size=2176, continuous=True)
+                request = requests[0]
+                helper.allocate_slots(request, request.num_prompt_tokens, new_computed_blocks=kv.empty_kv_cache_blocks)
+                request.num_computed_tokens = request.num_prompt_tokens
+                request.spec_token_ids = list(range(peak))
+                helper.observe_publications([request])
+                helper.allocate_slots(request, peak + 1)
+                self.assertEqual(
+                    [len(manager.req_to_blocks[request.request_id]) for manager in helper._gdn], [peak + 1] * 10
+                )
+                request.spec_token_ids = list(range(15))
+                helper.observe_publications([request])
+                host = protocol.HostReclaimProtocol.__new__(protocol.HostReclaimProtocol)
+                host.helper = helper
+                plan = dict(
+                    request_id=request.request_id,
+                    old_tables=[
+                        [block.block_id for block in manager.req_to_blocks[request.request_id]]
+                        for manager in helper._managers
+                    ],
+                )
+                helper._ledger()
+                before = dict(helper._last_stock)
+                self.assertEqual(len(host.trim_native(plan)), 10 * (peak - 15))
+                helper._ledger()
+                self.assertEqual(helper._last_stock["F"] - before["F"], 10 * (peak - 15))
+                self.assertEqual(before["P"] - helper._last_stock["P"], 10 * (peak - 15))
+                self.assertEqual([len(manager.req_to_blocks[request.request_id]) for manager in helper._gdn], [16] * 10)
+                receipt = helper.receipt()
+                self.assertEqual(receipt["current_retained"], {request.request_id: 15})
+                self.assertEqual(receipt["historical_successful_peak"], {request.request_id: peak})
+                request.spec_token_ids = list(range(regrowth))
+                helper.observe_publications([request])
+                helper.allocate_slots(request, regrowth + 1)
+                self.assertEqual(
+                    [len(manager.req_to_blocks[request.request_id]) for manager in helper._gdn], [regrowth + 1] * 10
+                )
+                receipt = helper.receipt()
+                self.assertEqual(receipt["current_retained"], {request.request_id: regrowth})
+                self.assertEqual(receipt["historical_successful_peak"], {request.request_id: regrowth})
+                kv.free(request)
+                helper.on_request_finished(request.request_id)
+                self.assertEqual(helper.receipt()["historical_successful_peak"], {})
 
     def admit(self, kv, helper, requests):
         helper.begin_cohort("batch", [r.request_id for r in requests])

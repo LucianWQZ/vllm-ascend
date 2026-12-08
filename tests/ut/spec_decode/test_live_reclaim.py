@@ -35,7 +35,7 @@ def scheduler(*, retained=24, actual=15, pending=15, waiting=False, denied=0, fa
     )
 
 
-@pytest.mark.parametrize("retained", [24, 32])
+@pytest.mark.parametrize("retained", [24, 32, 48])
 @pytest.mark.parametrize("pressure", ["denial", "capacity"])
 def test_only_actual_pressure_and_stranded_committed_small_owner_can_nominate(retained, pressure):
     state = scheduler(retained=retained, waiting=pressure == "denial", denied=1, fallback=pressure == "capacity")
@@ -44,7 +44,7 @@ def test_only_actual_pressure_and_stranded_committed_small_owner_can_nominate(re
 
 
 @pytest.mark.parametrize(
-    "case", ["no_pressure", "no_waiter", "current24", "pending24", "retained15", "retained48", "empty"]
+    "case", ["no_pressure", "no_waiter", "current24", "pending24", "retained15", "retained16", "empty"]
 )
 def test_normal_work_and_active_wide_trees_never_nominate(case):
     state = scheduler(waiting=True, denied=1)
@@ -58,10 +58,16 @@ def test_normal_work_and_active_wide_trees_never_nominate(case):
         state.running[0].spec_token_ids = [0] * 24
     elif case == "retained15":
         state._amtb_reservation._peak["A"] = 15
-    elif case == "retained48":
-        state._amtb_reservation._peak["A"] = 48
+    elif case == "retained16":
+        state._amtb_reservation._peak["A"] = 16
     else:
         state._amtb_last_scheduled.total_num_scheduled_tokens = 0
+    assert live.reclaim_candidate(state, True) is None
+
+
+@pytest.mark.parametrize("actual,pending", [(48, 15), (15, 48), (48, 48)])
+def test_retained48_never_authorizes_an_active_or_pending_wide_tree(actual, pending):
+    state = scheduler(retained=48, actual=actual, pending=pending, waiting=True, denied=1)
     assert live.reclaim_candidate(state, True) is None
 
 

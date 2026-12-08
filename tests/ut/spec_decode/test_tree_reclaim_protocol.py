@@ -50,11 +50,11 @@ class Pool:
 
 
 class Helper:
-    def __init__(self):
-        self._continuous, self._peak, self._published = True, {"A": 32, "B": 32}, {"A": 15, "B": 15}
+    def __init__(self, peak=32):
+        self._continuous, self._peak, self._published = True, {"A": peak, "B": peak}, {"A": 15, "B": 15}
         self._managers, blocks = [], []
         for group in range(15):
-            count = 33 if group < 10 else 2
+            count = peak + 1 if group < 10 else 2
             tables = {}
             for req in ("A", "B"):
                 row = [NS(block_id=len(blocks) + i + 1, ref_cnt=1, is_null=False) for i in range(count)]
@@ -78,8 +78,8 @@ class Helper:
         self.failed = reason
 
 
-def host_fixture(*, mismatch=None, install_failure=False):
-    helper = Helper()
+def host_fixture(*, peak=32, mismatch=None, install_failure=False):
+    helper = Helper(peak)
     host = dev.HostReclaimProtocol.__new__(dev.HostReclaimProtocol)
     host.helper = helper
     host.scheduler = NS(running=[NS(request_id="A"), NS(request_id="B")], _tree_schedule_failed=None)
@@ -134,7 +134,7 @@ def host_fixture(*, mismatch=None, install_failure=False):
                     rank=rank,
                     phase="closed",
                     epoch=plan["epoch"],
-                    current_retained=15 if plan["mode"] == "reclaim" else 32,
+                    current_retained=15 if plan["mode"] == "reclaim" else peak,
                     historical_successful_peak=kwargs["historical_peak"],
                 )
                 for rank in (0, 1)
@@ -147,26 +147,28 @@ def host_fixture(*, mismatch=None, install_failure=False):
     return host, sequence
 
 
-def test_free_actual_tail_objects_and_keep_history_and_non_gdn():
-    host, sequence = host_fixture()
+@pytest.mark.parametrize("peak,pool", [(24, 625), (32, 705), (48, 1105)])
+def test_free_actual_tail_objects_and_keep_history_and_non_gdn(peak, pool):
+    host, sequence = host_fixture(peak=peak)
+    released = 10 * (peak - 15)
     before_other = [[b.block_id for b in manager.req_to_blocks["A"]] for manager in host.helper._managers[10:]]
     receipt = host.transition("A", mode="reclaim")
     assert sequence == ["status", "prepare", "install", "finalize"]
-    assert len(receipt["freed_block_ids"]) == len(set(receipt["freed_block_ids"])) == 170
+    assert len(receipt["freed_block_ids"]) == len(set(receipt["freed_block_ids"])) == released
     assert host.helper._pool.free_calls == [receipt["freed_block_ids"][::-1]]
-    assert receipt["after"]["F"] - receipt["before"]["F"] == 170
-    assert receipt["before"]["P"] - receipt["after"]["P"] == 170
-    assert receipt["after"]["current_retained"] == {"A": 15, "B": 32}
-    assert receipt["after"]["historical_successful_peak"] == {"A": 32, "B": 32}
+    assert receipt["after"]["F"] - receipt["before"]["F"] == released
+    assert receipt["before"]["P"] - receipt["after"]["P"] == released
+    assert receipt["after"]["current_retained"] == {"A": 15, "B": peak}
+    assert receipt["after"]["historical_successful_peak"] == {"A": peak, "B": peak}
     assert all(
         {row["rank"] for row in receipt[key]} == {0, 1}
         for key in ("prepared_rank_receipts", "installed_rank_receipts", "closed_rank_receipts")
     )
     assert [len(m.req_to_blocks["A"]) for m in host.helper._gdn] == [16] * 10
     assert [[b.block_id for b in m.req_to_blocks["A"]] for m in host.helper._managers[10:]] == before_other
-    # Same pool705 would permit C176 only after A346 -> A176 is closed.
-    assert receipt["before"]["commitment"] + 176 > 704
-    assert receipt["after"]["commitment"] + 176 == 698
+    # Each causal pool admits C176 only after the retained owner is trimmed.
+    assert receipt["before"]["commitment"] + 176 > pool - 1
+    assert receipt["after"]["commitment"] + 176 <= pool - 1
 
 
 def test_noop_fences_do_not_invent_free_capacity():
@@ -235,17 +237,19 @@ def test_stale_owner_or_commit_is_rejected(change):
         worker.validate_owner(plan)
 
 
-def test_small_proposal_without_small_target_commit_is_rejected():
+@pytest.mark.parametrize("wide", [24, 32, 48])
+def test_small_proposal_without_small_target_commit_is_rejected(wide):
     worker, plan = worker_fixture()
-    worker.commits["A"]["n"] = 32
-    worker.commits["A"]["m"] = 33
+    worker.commits["A"]["n"] = wide
+    worker.commits["A"]["m"] = wide + 1
     with pytest.raises(RuntimeError, match="actual N15"):
         worker.validate_owner(plan)
 
 
-def test_wide_republication_after_small_commit_is_rejected():
+@pytest.mark.parametrize("wide", [24, 32, 48])
+def test_wide_republication_after_small_commit_is_rejected(wide):
     worker, plan = worker_fixture()
-    worker.controller._publications["A"] = (32, 0, 21)
+    worker.controller._publications["A"] = (wide, 0, 21)
     with pytest.raises(RuntimeError, match="wide/stale"):
         worker.validate_owner(plan)
 
@@ -320,11 +324,12 @@ class StagedTables:
         self.pending.clear()
 
 
+@pytest.mark.parametrize("peak", [24, 32, 48])
 @pytest.mark.parametrize("fail_apply", [False, True])
 @pytest.mark.parametrize("factors", [[1] * 15, [2] * 10 + [7] * 5])
-def test_worker_installs_only_gdn_prefixes_and_mutation_failure_is_sticky(monkeypatch, fail_apply, factors):
+def test_worker_installs_only_gdn_prefixes_and_mutation_failure_is_sticky(monkeypatch, peak, fail_apply, factors):
     worker, plan = worker_fixture()
-    old = [list(range(group * 100, group * 100 + (33 if group < 10 else 2))) for group in range(15)]
+    old = [list(range(group * 100, group * 100 + (peak + 1 if group < 10 else 2))) for group in range(15)]
     plan.update(old_tables=old, gdn_groups=list(range(10)), null_block_id=9999)
     worker.prepared, worker.last_epoch = copy.deepcopy(plan), plan["epoch"]
     worker.runner.block_tables = StagedTables(old, fail_apply=fail_apply, factors=factors)
@@ -337,7 +342,7 @@ def test_worker_installs_only_gdn_prefixes_and_mutation_failure_is_sticky(monkey
             worker.install(plan)
         assert worker.failed and aborted and worker.installed_epoch is None
         with pytest.raises(RuntimeError, match="failed epoch"):
-            worker.finalize(plan, 32)
+            worker.finalize(plan, peak)
     else:
         receipt = worker.install(plan)
         tables = worker.runner.block_tables
@@ -346,7 +351,7 @@ def test_worker_installs_only_gdn_prefixes_and_mutation_failure_is_sticky(monkey
             2 * factor for factor in factors[10:]
         ]
         assert [table.gpu.rows[0][16 * factor :] for table, factor in zip(tables.block_tables[:10], factors)] == [
-            dev.expand_ids([9999] * 17, factor) for factor in factors[:10]
+            dev.expand_ids([9999] * (peak - 15), factor) for factor in factors[:10]
         ]
         assert receipt["tail_readback"] == [
             dict(
@@ -354,8 +359,8 @@ def test_worker_installs_only_gdn_prefixes_and_mutation_failure_is_sticky(monkey
                 native_start=16,
                 kernel_start=16 * factors[group],
                 blocks_per_kv_block=factors[group],
-                native_values=[9999] * 17,
-                kernel_values=dev.expand_ids([9999] * 17, factors[group]),
+                native_values=[9999] * (peak - 15),
+                kernel_values=dev.expand_ids([9999] * (peak - 15), factors[group]),
             )
             for group in range(10)
         ]
