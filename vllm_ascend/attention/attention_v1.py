@@ -926,7 +926,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
             type(self) is not AscendAttentionBackendImpl
             or tree_config is None
             or tree_config.amtb != "ON"
-            or tree_config.amtb_profile != "finite8_15_32_v1"
+            or tree_config.amtb_profile not in ("finite8_15_32_v1", "continuous_v2")
             or tree_config.budget != 48
             or _EXTRA_CTX.capturing is not False
             or _EXTRA_CTX.is_draft_model is not False

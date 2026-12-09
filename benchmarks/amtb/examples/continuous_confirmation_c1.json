@@ -1,0 +1,170 @@
+{
+  "schema": "continuous-confirmation-contract-v1",
+  "protocol": {
+    "units": 6,
+    "measured_requests": 32,
+    "independent_warmup_requests": 8,
+    "technical_repeats": 2,
+    "unit_seeds": [
+      {
+        "measured": 2027121700,
+        "warmup": 2027221700,
+        "layout": 2907,
+        "order": 1119
+      },
+      {
+        "measured": 2027122700,
+        "warmup": 2027222700,
+        "layout": 2908,
+        "order": 1120
+      },
+      {
+        "measured": 2027123700,
+        "warmup": 2027223700,
+        "layout": 2909,
+        "order": 1121
+      },
+      {
+        "measured": 2027124700,
+        "warmup": 2027224700,
+        "layout": 2910,
+        "order": 1122
+      },
+      {
+        "measured": 2027125700,
+        "warmup": 2027225700,
+        "layout": 2911,
+        "order": 1123
+      },
+      {
+        "measured": 2027126700,
+        "warmup": 2027226700,
+        "layout": 2912,
+        "order": 1124
+      }
+    ],
+    "arrival_table_s": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      7.05,
+      7.1,
+      7.15,
+      7.2,
+      7.25,
+      7.3,
+      7.35,
+      7.4,
+      7.45,
+      7.5,
+      7.55,
+      7.6,
+      7.65,
+      7.7,
+      7.75,
+      7.8,
+      8.8,
+      9.8,
+      10.8,
+      11.8,
+      12.8,
+      13.8,
+      14.8,
+      15.8
+    ],
+    "injection_window_s": 20,
+    "mixture_source_rows": [
+      4,
+      8,
+      28,
+      32
+    ],
+    "primary": "CONFIRM_CLOSED_HIGH",
+    "full_set_labels": [
+      "CONFIRM_CLOSED_HIGH",
+      "CONFIRM_OPEN_STABLE_BURST_RECOVERY"
+    ],
+    "window_labels": [
+      "CONFIRM_WINDOW_CLOSED_HIGH_20S",
+      "CONFIRM_WINDOW_OPEN_STABLE_BURST_RECOVERY_20S"
+    ],
+    "n_definition": "One request/arrival sequence, after combining its two technical repetitions",
+    "interval": "Paired log TPS ratio, Student t95, n=6, df=5, t=2.57058",
+    "fresh_held_claim": false
+  },
+  "runtime": {
+    "model": "TARGET_MODEL",
+    "draft": "DRAFT_MODEL",
+    "tree_backend": "megatree",
+    "amtb_profile": "continuous_v2",
+    "max_num_seqs": 8,
+    "context": 2048,
+    "num_gpu_blocks": 2176,
+    "hard_budget_cap": 48,
+    "timeout": 180,
+    "gpu_memory_utilization": 0.85
+  },
+  "sources": {
+    "ascend": {
+      "root": "ASCEND_SOURCE",
+      "commit": "BIND_CURRENT_CLEAN_HEAD",
+      "tracked_dirty": [],
+      "dirty_sha256": {}
+    },
+    "core": {
+      "root": "CORE_SOURCE",
+      "commit": "BIND_CURRENT_CLEAN_HEAD",
+      "tracked_dirty": [],
+      "dirty_sha256": {}
+    }
+  },
+  "profile": {
+    "path": "CALIBRATED_PROFILE_JSON",
+    "sha256": "BIND_PROFILE_SHA256"
+  },
+  "orders": [
+    [
+      "reference",
+      "candidate",
+      "auto_selected_fixed",
+      "best_native_fixed"
+    ],
+    [
+      "best_native_fixed",
+      "auto_selected_fixed",
+      "candidate",
+      "reference"
+    ]
+  ],
+  "actions": {
+    "reference": {
+      "amtb": "OFF",
+      "native_budget": 48,
+      "fixed_budget": null,
+      "calibration_profile": null
+    },
+    "candidate": {
+      "amtb": "ON",
+      "native_budget": 48,
+      "fixed_budget": null,
+      "calibration_profile": "profile.json"
+    },
+    "auto_selected_fixed": {
+      "amtb": "ON",
+      "native_budget": 48,
+      "fixed_budget": 32,
+      "calibration_profile": null
+    },
+    "best_native_fixed": {
+      "amtb": "OFF",
+      "native_budget": 24,
+      "fixed_budget": null,
+      "calibration_profile": null
+    }
+  }
+}

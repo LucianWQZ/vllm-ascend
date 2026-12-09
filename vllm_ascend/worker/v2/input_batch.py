@@ -102,6 +102,8 @@ class AscendInputBatch(InputBatch):
     # attn_state is used to build attention metadata.
     attn_state: AscendAttentionState | None = None
     is_dummy: bool = False
+    # End-of-schedule host snapshot; absent metadata remains unknown.
+    amtb_waiting_prefills: int | None = None
     # Set when the host mirror of device sequence lengths is exact.
     seq_lens_host_exact: bool = False
 

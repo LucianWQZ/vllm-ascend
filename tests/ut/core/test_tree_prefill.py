@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
 import importlib.util
+import pickle
 import sys
 import unittest
 from collections import deque
@@ -142,7 +144,7 @@ class TestTreeFiniteProfile(unittest.TestCase):
 
     def make(self, *, mode="ON", profile=prefill.PROFILE, budget=48, count=8):
         namespace, queue = harness()
-        kv, helper, requests = stock.fixture(self.mamba)
+        kv, helper, requests = stock.fixture(self.mamba, continuous=profile == "continuous_v2")
         requests = requests[:count]
         for request in requests:
             request.sampling_params = NS(max_tokens=64, n=1, temperature=0.0, sampling_type=NS(name="GREEDY"))
@@ -202,9 +204,66 @@ class TestTreeFiniteProfile(unittest.TestCase):
             requests={r.request_id: r for r in requests},
             defer_block_free=False,
         )
-        namespace["AdaptiveTreeReservation"] = lambda manager: helper
+        namespace["AdaptiveTreeReservation"] = lambda manager, **options: helper
         scheduler = namespace["TreeScheduler"](context)
         return scheduler, helper, requests, namespace
+
+    def test_continuous_waiting_snapshot_is_post_schedule_and_common_to_off_on(self):
+        for mode in ("OFF", "ON"):
+            with self.subTest(mode=mode):
+                scheduler, _, _, _ = self.make(mode=mode, profile="continuous_v2")
+                result = scheduler.schedule()
+                self.assertEqual(result.amtb_waiting_prefills, 7)
+                scheduler.waiting.pop_request()
+                self.assertEqual((result.amtb_waiting_prefills, len(scheduler.waiting)), (7, 6))
+        scheduler, _, _, _ = self.make(mode="OFF")
+        self.assertFalse(hasattr(scheduler.schedule(), "amtb_waiting_prefills"))
+
+    def test_waiting_survives_scheduler_pickle_and_actual_batch_constructor_keyword(self):
+        output_path = native_sources()[0].with_name("output.py")
+        output = next(
+            node
+            for node in ast.parse(output_path.read_text()).body
+            if isinstance(node, ast.ClassDef) and node.name == "SchedulerOutput"
+        )
+        globals().update(dataclass=dataclasses.dataclass, field=dataclasses.field)
+        compile_module([copy.deepcopy(output)], output_path, globals())
+        packet = globals()["SchedulerOutput"]([], NS(), {}, 0, {}, {}, set(), [])
+        packet.amtb_waiting_prefills = 3
+        received = pickle.loads(pickle.dumps(("execute_model", (packet,), {}, 0), protocol=pickle.HIGHEST_PROTOCOL))[1][
+            0
+        ]
+        runner_path = ROOT / "vllm_ascend/worker/v2/model_runner.py"
+        constructor = next(
+            node
+            for node in ast.walk(ast.parse(runner_path.read_text()))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "AscendInputBatch"
+        )
+        keyword = next((item for item in constructor.keywords if item.arg == "amtb_waiting_prefills"), None)
+        self.assertIsNotNone(keyword, "Runner must explicitly transfer the scheduler snapshot")
+        batch_path = ROOT / "vllm_ascend/worker/v2/input_batch.py"
+        batch = next(
+            node
+            for node in ast.parse(batch_path.read_text()).body
+            if isinstance(node, ast.ClassDef) and node.name == "AscendInputBatch"
+        )
+        # Host-only base: execute the real plugin dataclass and transfer keyword,
+        # without allocating any of its unrelated device input buffers.
+        namespace = dict(
+            __name__=__name__, dataclass=dataclasses.dataclass, InputBatch=object, scheduler_output=received
+        )
+        compile_module([copy.deepcopy(batch)], batch_path, namespace)
+        expression = ast.Expression(
+            ast.Call(func=ast.Name(id="AscendInputBatch", ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword)])
+        )
+        current = eval(compile(ast.fix_missing_locations(expression), str(runner_path), "eval"), namespace)
+        self.assertEqual(current.amtb_waiting_prefills, 3)
+        received.amtb_waiting_prefills = 0
+        self.assertEqual(current.amtb_waiting_prefills, 3)
+        del received.amtb_waiting_prefills
+        unknown = eval(compile(ast.fix_missing_locations(expression), str(runner_path), "eval"), namespace)
+        self.assertIsNone(unknown.amtb_waiting_prefills)
+        self.assertIsNone(namespace["AscendInputBatch"]().amtb_waiting_prefills)
 
     def test_default_off_is_unchanged_and_profile_all_static_capacities_use_common_g3(self):
         scheduler, _, _, _ = self.make(mode="OFF", profile=None)
@@ -282,6 +341,52 @@ class TestTreeFiniteProfile(unittest.TestCase):
         scheduler.schedule()
         self.assertEqual(scheduler.native_running_index, 1)
         self.assertEqual(len(scheduler.running), 2)
+
+    def test_continuous_successful_prefills_yield_decode_even_after_first_token_retirement(self):
+        scheduler_path, _, _, _ = native_sources()
+        stop_path = scheduler_path.with_name("utils.py")
+        stop_body = next(
+            node
+            for node in ast.parse(stop_path.read_text()).body
+            if isinstance(node, ast.FunctionDef) and node.name == "check_stop"
+        )
+        stop_namespace = {"RequestStatus": NS(FINISHED_STOPPED="stop", FINISHED_LENGTH_CAPPED="length")}
+        compile_module([stop_body], stop_path, stop_namespace)
+        for mode in ("OFF", "ON"):
+            for finish_reason in (None, "stop", "length"):
+                with self.subTest(mode=mode, finish_reason=finish_reason):
+                    scheduler, _, requests, _ = self.make(mode=mode, profile="continuous_v2", count=4)
+                    old = requests[0]
+                    scheduler.schedule()
+                    old.spec_token_ids = [7] * (48 if mode == "OFF" else 32)
+                    old_publication = old.spec_token_ids[:]
+                    for newcomer in requests[1:-1]:
+                        joined = scheduler.schedule()
+                        self.assertEqual(joined.scheduled_new_reqs, [newcomer])
+                        newcomer.spec_token_ids = [8] * (48 if mode == "OFF" else 15)
+                        new_publication = newcomer.spec_token_ids[:]
+                        if finish_reason is not None:
+                            newcomer.pooling_params = None
+                            newcomer.output_token_ids, newcomer.num_output_tokens = [2], 1
+                            newcomer.sampling_params.eos_token_id = 2 if finish_reason == "stop" else 3
+                            newcomer.sampling_params.stop_token_ids = []
+                            newcomer.max_tokens = 64 if finish_reason == "stop" else 1
+                            self.assertTrue(stop_namespace["check_stop"](newcomer, 2048))
+                            self.assertEqual(newcomer.status, finish_reason)
+                            scheduler.running.remove(newcomer)
+                            newcomer.finished = True
+                            self.assertEqual(scheduler._free_request(newcomer), (None, None))
+                        self.assertTrue(scheduler.waiting)
+                        waiting = [request.request_id for request in scheduler.waiting]
+                        decoded = scheduler.schedule()
+                        self.assertFalse(decoded.scheduled_new_reqs)
+                        self.assertEqual(scheduler.native_running_index, 0)
+                        self.assertIn(old, scheduler.running)
+                        self.assertEqual([request.request_id for request in scheduler.waiting], waiting)
+                        self.assertEqual(old.spec_token_ids, old_publication)
+                        self.assertEqual(newcomer.spec_token_ids, new_publication)
+                        self.assertEqual(scheduler.native_spec_tokens, 48)
+                        self.assertEqual(scheduler.num_spec_tokens, 15)
 
     def test_actual_greedy_and_exact_eight_are_checked_before_native(self):
         for change in ("temperature", "sampling_type", "n"):

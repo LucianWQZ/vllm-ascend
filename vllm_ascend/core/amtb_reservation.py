@@ -111,10 +111,22 @@ class AdaptiveTreeReservation:
     no rollback, retry or live fallback after the native call has started.
     """
 
-    def __init__(self, kv_cache_manager: Any) -> None:
+    def __init__(self, kv_cache_manager: Any, *, continuous: bool = False, initial_budget: int = NARROW_BUDGET) -> None:
+        _require(type(continuous) is bool and initial_budget == NARROW_BUDGET, "Unsupported continuous startup budget")
+        self._continuous = continuous
+        self._initial_budget = initial_budget
+        self._allocation_denials = 0
+        self._continuous_admissions = 0
+        self._continuous_finishes = 0
+        self._published: dict[str, int] = {}
         self._types = _native_types()
         t = self._types
         kv = kv_cache_manager
+        if continuous:
+            _require(
+                type(getattr(kv, "watermark_blocks", 0)) is int and getattr(kv, "watermark_blocks", 0) == 0,
+                "Continuous full-context reservations require zero native watermark",
+            )
         _require(
             type(kv) is t.kv and type(kv.coordinator) is t.coordinator,
             "Native no-prefix KV manager/coordinator required",
@@ -219,6 +231,7 @@ class AdaptiveTreeReservation:
         self._finished: set[str] = set()
         self._wide: frozenset[str] | None = None
         self._peak: dict[str, int] = {}
+        self._historical_successful_peaks: dict[str, int] = {}
         self._retired_peaks: dict[str, int] = {}
         self._ever_wide: set[str] = set()
         self._pending: dict[str, int] = {}
@@ -264,6 +277,13 @@ class AdaptiveTreeReservation:
             and self._kv.max_model_len == CONTEXT_BOUND
             and self._pool.enable_caching is False,
             "Native manager/pool/config identity changed",
+        )
+        _require(
+            not self._continuous
+            or (
+                type(getattr(self._kv, "watermark_blocks", 0)) is int and getattr(self._kv, "watermark_blocks", 0) == 0
+            ),
+            "Continuous native watermark changed",
         )
         for obj, cls, name, function in self._hooks:
             value = getattr(obj, name, None)
@@ -326,10 +346,15 @@ class AdaptiveTreeReservation:
         free = self._pool.get_num_free_blocks()
         _require(
             type(self._total_blocks) is int
-            and self._total_blocks >= MINIMUM_BLOCKS
+            and self._total_blocks
+            >= (1 + self._request_bound(self._initial_budget) if self._continuous else MINIMUM_BLOCKS)
             and type(free) is int
             and free >= 0,
-            "Actual typed pool below 2025 or invalid free stock",
+            (
+                "Actual typed pool below the startup reservation or invalid free stock"
+                if self._continuous
+                else "Actual typed pool below 2025 or invalid free stock"
+            ),
         )
         _require(self._total_blocks == 1 + free + held, "Pool stock does not close: pop/deferred/unowned blocks")
         if idle:
@@ -384,8 +409,65 @@ class AdaptiveTreeReservation:
         _require(0 <= count <= PHYSICAL_CAPACITY, "Published tree exceeds physical capacity")
         if not count and request.num_computed_tokens >= request.num_prompt_tokens and num_new_tokens > 1:
             count = PHYSICAL_CAPACITY  # Unknown padding is never a root-only proposal.
-        _require(count in (0, NARROW_BUDGET, WIDE_BUDGET), "Only real published 0/15/32 budgets are supported")
+        _require(
+            count in ((0, 15, 24, 32, 48) if self._continuous else (0, NARROW_BUDGET, WIDE_BUDGET)),
+            "Only real published 0/15/24/32/48 budgets are supported"
+            if self._continuous
+            else "Only real published 0/15/32 budgets are supported",
+        )
         return count
+
+    @staticmethod
+    def _request_bound(peak: int) -> int:
+        # Reserve a request's full supported context, not only today's rows.
+        # State pages retain the successful non-root peak plus its root.
+        return GDN_GROUPS * (peak + 1) + TARGET_GROUPS * 3 + DRAFT_GROUPS * 4
+
+    def observe_publications(self, requests: Any) -> None:
+        """Reserve already published pending growth before admitting a prefill.
+
+        This runs at the owning scheduler boundary. Published proposal lengths
+        are host metadata from an earlier completed draft, never future Target
+        acceptance. Allocated peaks and pending lengths remain distinct.
+        """
+        with self._lock:
+            _require(self._continuous and self._failed is None, "Healthy continuous scheduler required")
+            self._identities()
+            published = {}
+            for request in requests:
+                _require(type(request) is self._types.request, "Native Request required")
+                ids = request.spec_token_ids
+                _require(ids is None or type(ids) is list, "Native published proposal list required")
+                count = len(ids or ())
+                _require(count in (0, 15, 24, 32, 48), "Unsupported pending continuous tree length")
+                if request.request_id in self._peak:
+                    published[request.request_id] = count
+            _require(set(published) == set(self._peak), "Live reservation is absent from scheduler running requests")
+            commitment = sum(self._request_bound(max(n, published[req])) for req, n in self._peak.items())
+            _require(commitment <= self._total_blocks - 1, "Published trees exceed the real pool commitment")
+            self._published = published
+
+    def _continuous_before(self, request: Any, count: int) -> bool:
+        self._identities()
+        request_id, owners = request.request_id, self._owners()
+        _require(owners == set(self._peak), "Native owners differ from the continuous live peak ledger")
+        if request_id not in owners:
+            _require(
+                count == 0 and request.num_computed_tokens < request.num_prompt_tokens,
+                "A new continuous request must enter through its native complete prefill",
+            )
+        effective = max(self._peak.get(request_id, self._initial_budget), self._published.get(request_id, 0), count)
+        commitment = sum(
+            self._request_bound(max(n, self._published.get(req, 0)))
+            for req, n in self._peak.items()
+            if req != request_id
+        )
+        commitment += self._request_bound(effective)
+        if commitment > self._total_blocks - 1:
+            # No native call, owner insertion, peak growth or block mutation.
+            self._allocation_denials += 1
+            return False
+        return True
 
     def _before(self, request: Any, count: int) -> None:
         _require(self._cohort is not None and self._failed is None, "No healthy explicit finite cohort")
@@ -447,11 +529,15 @@ class AdaptiveTreeReservation:
                     and not bound.arguments.get("skip_zeroing_group_ids", ()),
                     "Prefix hits, delayed caching and external writes are unsupported",
                 )
-                self._before(request, count)
+                if self._continuous:
+                    if not self._continuous_before(request, count):
+                        return None
+                else:
+                    self._before(request, count)
                 request_id = request.request_id
                 _require(not self._pending, "Nested native allocation")
                 self._pending[request_id] = count
-                effective = max(self._peak.get(request_id, 0), count)
+                effective = max(self._peak.get(request_id, self._initial_budget if self._continuous else 0), count)
                 self._active = True
                 try:
                     for manager in self._gdn:
@@ -463,22 +549,38 @@ class AdaptiveTreeReservation:
                     self._active = False
                     self._pending.clear()
                 _require(result is not None, "Native allocation refused; abort cohort without rollback")
+                if self._continuous and request_id not in self._peak:
+                    self._admitted.add(request_id)
+                    self._continuous_admissions += 1
                 _require(
                     self._owners() == self._admitted - self._finished
                     and all(len(m.req_to_blocks[request_id]) >= effective + 1 for m in self._gdn),
                     "Native allocation did not retain the required state pages",
                 )
                 self._peak[request_id] = effective
-                if effective > NARROW_BUDGET:
+                if self._continuous:
+                    self._historical_successful_peaks[request_id] = max(
+                        effective, self._historical_successful_peaks.get(request_id, 0)
+                    )
+                if effective > NARROW_BUDGET and not self._continuous:
                     self._ever_wide.add(request_id)
                 return result
             except BaseException as exc:
                 self._failed = type(exc).__name__ + ": " + str(exc)
                 raise
 
-    def on_request_finished(self, request_id: str) -> None:
+    def on_request_finished(self, request_id: str) -> bool | None:
         """Observe native freeing; never treat pop or a finished ID as free stock."""
         with self._lock:
+            if self._continuous:
+                owners = self._ledger()
+                _require(request_id not in owners, "Finished request still owns native state")
+                self._peak.pop(request_id, None)
+                self._historical_successful_peaks.pop(request_id, None)
+                self._published.pop(request_id, None)
+                self._admitted.discard(request_id)
+                self._continuous_finishes += 1
+                return not self._peak
             _require(
                 self._cohort is not None and request_id in self._expected and request_id not in self._finished,
                 "Unknown/duplicate finished request",
@@ -518,11 +620,23 @@ class AdaptiveTreeReservation:
         """Host state only; no device reads, snapshots or source hashing."""
         with self._lock:
             return {
+                "continuous": self._continuous,
+                "continuous_admissions": self._continuous_admissions,
+                "continuous_finishes": self._continuous_finishes,
+                "allocation_denials": self._allocation_denials,
+                "committed_bound": sum(
+                    self._request_bound(max(n, self._published.get(req, 0))) for req, n in self._peak.items()
+                )
+                if self._continuous
+                else None,
+                "published": dict(self._published),
                 "cohort": self._cohort,
                 "admitted": sorted(self._admitted),
                 "finished": sorted(self._finished),
                 "wide_owners": sorted(self._wide) if self._wide else [],
                 "peak": dict(self._peak),
+                "current_retained": dict(self._peak) if self._continuous else None,
+                "historical_successful_peak": dict(self._historical_successful_peaks) if self._continuous else None,
                 "pending": dict(self._pending),
                 "failed": self._failed,
                 "completed_cohorts": self._completed_cohorts,

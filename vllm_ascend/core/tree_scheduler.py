@@ -35,43 +35,82 @@ class TreeScheduler(Scheduler):
             if not isinstance(manager.kv_cache_spec, MambaSpec)
         )
         self._tree_finite_profile = False
+        self._tree_continuous_profile = False
         self._tree_schedule_failed = None
         self._amtb_reservation = None
+        self.after_engine_step = None
+        self._amtb_last_scheduled = None
+        self._amtb_live_reclaim = None
+        self._amtb_draft_capacity_limited = False
+        self._amtb_reclaim_completed_denials = 0
         self._amtb_cohort_sequence = 0
         config = get_tree_spec_config(self.vllm_config)
         mode, profile = getattr(config, "amtb", "OFF"), getattr(config, "amtb_profile", None)
+        # Fixed calibration keeps the same enable identity but never runs AUTO.
+        self._amtb_live_reclaim_enabled = bool(
+            getattr(config, "amtb_live_reclaim", False) and config.amtb_calibration_profile is not None
+        )
         require(mode in ("OFF", "ON"), "Unknown AMTB mode")
         if profile is None:
             require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
             return
-        require(profile == PROFILE, "Unsupported finite8 profile")
+        require(profile in (PROFILE, "continuous_v2"), "Unsupported tree lifecycle profile")
+        self._tree_continuous_profile = profile == "continuous_v2"
         self._tree_finite_profile = True
         validate_native_controls(self)
         validate_scope(self)
         if mode == "ON":
             require(self.tree_budget == 48, "Adaptive reservations require native C48")
-            self._amtb_reservation = AdaptiveTreeReservation(self.kv_cache_manager)
+            self._amtb_reservation = (
+                AdaptiveTreeReservation(self.kv_cache_manager, continuous=True)
+                if self._tree_continuous_profile
+                else AdaptiveTreeReservation(self.kv_cache_manager)
+            )
             # Explicit instance dispatch; the helper retains the original bound
             # native allocator and calls it once. No class hook is installed.
             self.kv_cache_manager.allocate_slots = self._amtb_reservation.allocate_slots
+        if self._amtb_live_reclaim_enabled:
+            require(
+                mode == "ON"
+                and profile == "continuous_v2"
+                and config.amtb_calibration_profile is not None
+                and getattr(config, "backend", "megatree") == "megatree"
+                and self.tree_budget == 48
+                and not self.vllm_config.parallel_config.enable_fault_tolerance,
+                "Only calibrated continuous MegaTree supports live reclaim",
+            )
+            from vllm_ascend.worker.v2.spec_decode.tree.live_reclaim import HostLiveReclaim, reclaim_candidate
+
+            self._amtb_live_reclaim_factory = HostLiveReclaim
+            self._amtb_reclaim_candidate = reclaim_candidate
+            self.after_engine_step = self._after_live_reclaim_step
 
     def schedule(self, throttle_prefills: bool = False) -> SchedulerOutput:
+        self._amtb_draft_capacity_limited = False
         if self._tree_finite_profile:
             require(self._tree_schedule_failed is None, "A previous finite8 schedule failed; abort this engine")
             try:
                 validate_scope(self)
                 helper = self._amtb_reservation
-                if helper is not None and helper.active_cohort is None:
+                if helper is not None and self._tree_continuous_profile:
+                    helper.observe_publications(self.running)
+                if helper is not None and not self._tree_continuous_profile and helper.active_cohort is None:
                     require(not self.running, "Running requests outside an explicit finite8 cohort")
                     if self.waiting and getattr(self._pause_state, "name", None) == "UNPAUSED":
                         require(len(self.waiting) == 8, "A new finite8 cohort requires exactly eight waiting requests")
                         self._amtb_cohort_sequence += 1
                         helper.begin_cohort(str(self._amtb_cohort_sequence), tuple(r.request_id for r in self.waiting))
-                return execute_once(
+                output = execute_once(
                     self,
                     lambda scheduler, **options: super(TreeScheduler, scheduler).schedule(**options),
                     throttle_prefills=throttle_prefills,
                 )
+                if self._tree_continuous_profile:
+                    # Remaining queue after this schedule, not a future Target R.
+                    output.amtb_waiting_prefills = len(self.waiting)
+                    if self._amtb_live_reclaim_enabled:
+                        self._amtb_last_scheduled = output
+                return output
             except BaseException as exc:
                 self._mark_finite_failure(exc)
                 raise
@@ -86,6 +125,24 @@ class TreeScheduler(Scheduler):
         output.num_spec_tokens_to_schedule = depth
         return output
 
+    def update_draft_token_ids(self, draft_token_ids):
+        super().update_draft_token_ids(draft_token_ids)
+        if self._amtb_live_reclaim_enabled:
+            limited = getattr(draft_token_ids, "draft_capacity_limited", False)
+            require(type(limited) is bool, "Host capacity nomination must be a bool")
+            self._amtb_draft_capacity_limited = limited
+
+    def _after_live_reclaim_step(self, engine, model_executed):
+        try:
+            if self._amtb_live_reclaim is None:
+                if self._amtb_reclaim_candidate(self, model_executed) is None:
+                    return
+                self._amtb_live_reclaim = self._amtb_live_reclaim_factory(engine)
+            self._amtb_live_reclaim.tick(model_executed)
+        except BaseException as exc:
+            self._mark_finite_failure(exc)
+            raise
+
     def _mark_finite_failure(self, exc: BaseException) -> None:
         self._tree_schedule_failed = type(exc).__name__ + ": " + str(exc)
         if self._amtb_reservation is not None:
@@ -95,9 +152,13 @@ class TreeScheduler(Scheduler):
         try:
             result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
             helper = self._amtb_reservation
-            if helper is not None and helper.active_cohort is not None:
-                helper.on_request_finished(request.request_id)
-                if helper.active_cohort is None:
+            if helper is not None and (self._tree_continuous_profile or helper.active_cohort is not None):
+                retired_all = helper.on_request_finished(request.request_id)
+                if self._amtb_live_reclaim is not None:
+                    self._amtb_live_reclaim.on_request_finished(request.request_id)
+                if self._tree_continuous_profile and retired_all:
+                    logger.info("AMTB continuous native retirement: %s", helper.receipt())
+                if not self._tree_continuous_profile and helper.active_cohort is None:
                     logger.info("AMTB finite8 native retirement: %s", helper.last_cohort_receipt)
             return result
         except BaseException as exc:

@@ -1,0 +1,20 @@
+pr: 3
+entries:
+  - category: feature
+    text: Added experimental continuous request scheduling and deployment-calibrated draft-tree budgets for the explicitly supported A3 eager CSV workload, disabled by default. Independent CSV confirmation shows a complete ON/OFF gain while the selected native24 static reference is faster. Final publication-source qualification is recorded with PR3.
+  - category: bugfix
+    text: Reject calibrated AMTB profiles when deployment communication, FLA math, CPU thread settings, or effective multimodal configuration differ from calibration.
+  - category: bugfix
+    text: Initialize and verify TP2 communication once before model loading and encoder profiling for both native and AMTB runs.
+  - category: feature
+    text: Extend guarded retained-state reclaim to N48 in the controlled continuous local-engine lane; logical budget reduction keeps the shared backing allocation.
+  - category: bugfix
+    text: Reuse one source-local calibration module when validating profiles for continuous confirmation preparation.
+  - category: bugfix
+    text: Protect continuous-service retained-state reclaim RPCs with the inference context required by native table buffers.
+  - category: feature
+    text: Resolve omitted bounded-calibration pool limits from the first native OFF48 engine and share that pool across C48 candidates, retaining each worker's real memory-capacity checks and failed-start evidence.
+  - category: feature
+    text: Preserve explicit pool overrides and reuse profile-bound pools for fresh calibrated ON starts, validated in the declared CSV device scope; native OFF retains its own safe planning and running pools are not resized.
+  - category: feature
+    text: Keep a backend-bound two-block startup allowance when discovering calibration capacity from native OFF48; explicit pool limits stay exact, with per-worker capacity checks retained.

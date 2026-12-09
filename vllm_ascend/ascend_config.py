@@ -406,10 +406,24 @@ class TreeSpecConfig:
 
     budget: int = Field(ge=1, le=128, strict=True)
     candidate_size: Literal[64] = 64
+    backend: Literal["megatree", "fixed_binary_bfs"] = "megatree"
     amtb: Literal["OFF", "ON"] = "OFF"
-    amtb_profile: Literal["finite8_15_32_v1"] | None = None
+    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
+    amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
+    amtb_max_budget: Literal[15, 24, 32, 48] | None = None
+    amtb_calibration_profile: dict[str, Any] | None = None
+    amtb_live_reclaim: bool = Field(default=False, strict=True)
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
+        if getattr(self, "backend", "megatree") != "megatree":
+            from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import tree_backend
+
+            backend = tree_backend(self.backend)
+            caps = backend.capabilities(self.budget)
+            if self.amtb != "ON" or self.amtb_profile != "continuous_v2":
+                raise ValueError("Experimental binary BFS requires continuous AMTB ON; native OFF stays MegaTree")
+            if self.amtb_fixed_budget is not None:
+                caps.plan(self.amtb_fixed_budget)
         if not vllm_config.use_v2_model_runner:
             raise ValueError("MegaTree requires Model Runner V2")
         spec = vllm_config.speculative_config
@@ -436,7 +450,31 @@ class TreeSpecConfig:
             raise ValueError("MegaTree does not support decode context parallelism")
 
         if self.amtb == "ON" and self.amtb_profile is None:
-            raise ValueError("AMTB ON requires an explicit supported finite8 profile")
+            raise ValueError("AMTB ON requires an explicit supported profile")
+        if (
+            self.amtb == "ON"
+            and self.amtb_profile == "continuous_v2"
+            and self.amtb_calibration_profile is None
+            and self.amtb_fixed_budget is None
+        ):
+            raise ValueError("Continuous AMTB requires a calibrated profile or an explicit fixed diagnostic action")
+        if self.amtb_calibration_profile is not None:
+            if self.amtb != "ON" or self.amtb_profile != "continuous_v2" or self.amtb_fixed_budget is not None:
+                raise ValueError("A calibration profile requires continuous AMTB ON without a fixed action")
+        if getattr(self, "amtb_live_reclaim", False) and (
+            self.amtb != "ON"
+            or self.amtb_profile != "continuous_v2"
+            or self.backend != "megatree"
+            or self.budget != 48
+            or getattr(parallel, "enable_fault_tolerance", False)
+        ):
+            raise ValueError("Live reclaim requires continuous MegaTree ON, C48, and failed-instance exit")
+        if self.amtb_max_budget is not None and self.amtb_profile != "continuous_v2":
+            raise ValueError("An AMTB hard budget limit is restricted to the continuous profile")
+        if self.amtb_max_budget is not None and self.amtb_max_budget > self.budget:
+            raise ValueError("The AMTB hard budget limit exceeds physical tree capacity")
+        if self.amtb_fixed_budget is not None and self.amtb_profile != "continuous_v2":
+            raise ValueError("An AMTB fixed action is restricted to the continuous profile")
         if self.amtb_profile is not None:
             scheduler = vllm_config.scheduler_config
             cache = vllm_config.cache_config
@@ -449,13 +487,17 @@ class TreeSpecConfig:
                 or not spec.enforce_eager
                 or scheduler.async_scheduling
                 or scheduler.enable_chunked_prefill
-                or scheduler.max_num_seqs != 8
+                or (
+                    scheduler.max_num_seqs != 8
+                    if self.amtb_profile == "finite8_15_32_v1"
+                    else type(scheduler.max_num_seqs) is not int or not 1 <= scheduler.max_num_seqs <= 8
+                )
                 or target.max_model_len != 2048
                 or cache.enable_prefix_caching
             ):
                 raise ValueError(
-                    "The finite8 profile requires TP2, eager, synchronous isolated prefills, "
-                    "max_num_seqs=8, max_model_len=2048, and no prefix caching"
+                    "Tree profiles require TP2, eager, synchronous isolated prefills, "
+                    "max_model_len=2048, no prefix caching, and max_num_seqs=8 for finite8 or 1..8 for continuous"
                 )
             if vllm_config.kv_transfer_config is not None or vllm_config.ec_transfer_config is not None:
                 raise ValueError("The finite8 profile does not support cache connectors")

@@ -1,0 +1,38 @@
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index d1da7148f4..9916ba0f14 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -233,6 +233,11 @@ class EngineCore:
+         if self.batch_queue_size > 1:
+             logger.debug("Batch queue is enabled with size %d", self.batch_queue_size)
+             self.batch_queue = deque(maxlen=self.batch_queue_size)
++        # Optional backend work at the owning scheduler's settled-step boundary.
++        # Cache the method once; ordinary schedulers incur no reflective lookup.
++        self._scheduler_after_engine_step = getattr(
++            self.scheduler, "after_engine_step", None
++        )
+
+         self.is_mm_encoder_only = vllm_config.is_mm_encoder_only
+         self.is_pooling_model = vllm_config.model_config.runner_type == "pooling"
+@@ -769,6 +774,8 @@ class EngineCore:
+             draft_token_ids = self.model_executor.take_draft_token_ids()
+             if draft_token_ids is not None:
+                 self.scheduler.update_draft_token_ids(draft_token_ids)
++        if self._scheduler_after_engine_step is not None:
++            self._scheduler_after_engine_step(self, model_executed)
+
+     def step_with_batch_queue(
+         self,
+diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
+index 3ad09f204c..de3dddd455 100644
+--- a/vllm/v1/outputs.py
++++ b/vllm/v1/outputs.py
+@@ -376,6 +376,8 @@ class DraftTokenIds:
+     req_ids: list[str]
+     # num_reqs x num_draft_tokens
+     draft_token_ids: list[list[int]]
++    # Host-only nomination; backends must separately prove any safe release.
++    draft_capacity_limited: bool = False
+
+
+ def make_empty_encoder_model_runner_output(

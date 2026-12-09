@@ -1155,6 +1155,7 @@ class NPUModelRunner(GPUModelRunner):
             # TODO: only populated for R-SWA (not supported yet).
             prompt_lens=prompt_lens,
             # extra attributes for ascend npus.
+            amtb_waiting_prefills=getattr(scheduler_output, "amtb_waiting_prefills", None),
             seq_lens_np=self.input_buffers.seq_lens_np,
             seq_lens_host_exact=(
                 self.tree_shape is not None
@@ -1163,6 +1164,11 @@ class NPUModelRunner(GPUModelRunner):
             ),
             attn_state=attn_state,
         )
+
+        if isinstance(self.speculator, AscendDFlash2TreeSpeculator):
+            controller = self.speculator.adaptive_budget
+            if controller is not None and self.speculator.tree_config.amtb_profile == "continuous_v2":
+                controller.observe_consumed(input_batch)
 
         if tree_depths is not None:
             input_batch.tree_target_graph_desc = batch_desc

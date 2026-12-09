@@ -454,11 +454,24 @@ class NPUWorker(WorkerBase):
         self.model_runner.reset_lora_state()
         self._weight_update_active = False
 
+    @torch.inference_mode()
+    def amtb_live_reclaim(self, **kwargs) -> dict:
+        """Run a pressure-triggered all-TP tail transition by registered name."""
+        from vllm_ascend.worker.v2.spec_decode.tree.live_reclaim import worker_live_reclaim
+
+        return worker_live_reclaim(self, **kwargs)
+
     def tree_speculation_status(self, synchronize: bool = False) -> dict:
         """Inspect native tree retirement and optionally drain this TP device."""
         from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import tree_speculation_status
 
         return tree_speculation_status(self, synchronize=synchronize)
+
+    def target_only_status(self, synchronize: bool = False) -> dict:
+        """Inspect a non-speculative V2 worker and optionally drain its device."""
+        from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import target_only_status
+
+        return target_only_status(self, synchronize=synchronize)
 
     def shutdown(self) -> None:
         state = getattr(getattr(self, "model_runner", None), "eplb_state", None)
@@ -624,6 +637,22 @@ class NPUWorker(WorkerBase):
         if self.rank == 0:
             # If usage stat is enabled, collect relevant info.
             report_usage_stats(self.vllm_config)
+
+        # Establish TP2 communication before model loading or encoder profiling.
+        # This startup-only check is shared by speculative and target-only runs.
+        if self.parallel_config.tensor_parallel_size == 2:
+            group = get_tp_group().device_group
+            tp_rank = torch.distributed.get_rank(group=group)
+            tp_size = torch.distributed.get_world_size(group=group)
+            if tp_size != 2 or tp_rank not in (0, 1):
+                raise RuntimeError("TP2 startup communication requires a valid TP2 device group")
+            probe = torch.tensor([tp_rank + 1], dtype=torch.bfloat16, device=self.device)
+            torch.distributed.all_reduce(probe, op=torch.distributed.ReduceOp.SUM, group=group)
+            # Read back only at startup; no synchronization is added to forward.
+            torch.npu.synchronize(self.device)
+            result = float(probe.item())
+            if result != 3.0:
+                raise RuntimeError(f"TP2 startup all-reduce returned {result}, expected 3")
 
     def _apply_kv_offload_decode_memory_constraints(
         self,

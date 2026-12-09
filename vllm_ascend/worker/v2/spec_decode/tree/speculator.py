@@ -1,4 +1,5 @@
 import copy
+import time
 from typing import Any
 
 import torch
@@ -12,10 +13,16 @@ from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.worker.v2.spec_decode.dflash.speculator import (
     AscendDFlashSpeculator,
 )
-from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import AdaptiveTreeBudget
+from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import (
+    CONTINUOUS_PROFILE,
+    AdaptiveTreeBudget,
+    ContinuousTreeBudget,
+)
+from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import BudgetProfile, tree_backend
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
+from vllm_ascend.worker.v2.spec_decode.tree.runtime_profile import discover_deployment_identity
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 
 logger = init_logger("vllm." + __name__)
@@ -26,6 +33,11 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
 
     _speculator_name = "DFlash2Tree"
 
+    def on_requests_finished(self, finished_req_ids: set[str]) -> None:
+        super().on_requests_finished(finished_req_ids)
+        if isinstance(self.adaptive_budget, ContinuousTreeBudget):
+            self.adaptive_budget.on_requests_finished(finished_req_ids)
+
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         super().__init__(vllm_config, device)
         if self.use_local_argmax_reduction:
@@ -34,8 +46,25 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         tree_cfg = get_ascend_config().tree_spec_config
         assert tree_cfg is not None
         self.tree_config = tree_cfg
-        self.adaptive_budget = AdaptiveTreeBudget(tree_cfg.amtb_profile) if tree_cfg.amtb == "ON" else None
+        self.backend = tree_backend(getattr(tree_cfg, "backend", "megatree"))
+        self.backend_capabilities = (
+            self.backend.capabilities(tree_cfg.budget)
+            if tree_cfg.amtb_profile is not None or self.backend.experimental
+            else None
+        )
+        self.adaptive_budget = None
+        if tree_cfg.amtb == "ON":
+            self.adaptive_budget = (
+                ContinuousTreeBudget(
+                    tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs, capabilities=self.backend_capabilities
+                )
+                if tree_cfg.amtb_profile == CONTINUOUS_PROFILE
+                else AdaptiveTreeBudget(tree_cfg.amtb_profile)
+            )
         self.tree_draft_tokens_handler = None
+        self.calibration_identity = None
+        self.calibration_identity_error = None
+        self.calibration_identity_prepare_s = self.calibration_profile_load_s = 0.0
         self.budget = tree_cfg.budget
         self.candidate_size = tree_cfg.candidate_size
         self.tree_shape = TreeShape(self.num_speculative_steps, self.budget)
@@ -95,7 +124,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         )
         self.tree = self._view_tree_layout(self.max_num_reqs)
         logger.info(
-            "MegaTree enabled: depth=%d candidates=%d budget=%d",
+            "DFlash2 tree enabled: backend=%s depth=%d candidates=%d capacity=%d",
+            self.backend.name,
             self.num_speculative_steps,
             self.candidate_size,
             self.budget,
@@ -120,11 +150,20 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
 
     def load_model(self, target_model: nn.Module) -> None:
         super().load_model(target_model)
-        self.tree_builder = DFlash2MegaTreeBuilder(
-            self.model,
-            common_top64=self.tree_config.amtb_profile is not None,
-            adaptive_budget=self.adaptive_budget,
-        )
+        if self.backend.name == "fixed_binary_bfs":
+            from vllm_ascend.worker.v2.spec_decode.tree.binary_tree_builder import DFlash2BinaryTreeBuilder
+
+            self.tree_builder = DFlash2BinaryTreeBuilder(
+                self.model, capabilities=self.backend_capabilities, adaptive_budget=self.adaptive_budget
+            )
+        else:
+            self.tree_builder = DFlash2MegaTreeBuilder(
+                self.model,
+                common_top64=self.tree_config.amtb_profile is not None,
+                adaptive_budget=self.adaptive_budget,
+                capabilities=self.backend_capabilities,
+            )
+        self.backend.validate_builder(self.tree_builder, self.backend_capabilities)
 
     def set_attn(
         self,
@@ -142,6 +181,30 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             target_attn_groups,
         )
         self.supports_decode_metadata_update = False
+        if self.tree_config.amtb_profile == CONTINUOUS_PROFILE:
+            if isinstance(self.adaptive_budget, ContinuousTreeBudget):
+                self.adaptive_budget.configure_capacity(kv_cache_config.num_blocks)
+                self.adaptive_budget.hard_budget_limit = self.tree_config.amtb_max_budget or self.budget
+            identity_start = time.perf_counter()
+            try:
+                self.calibration_identity = discover_deployment_identity(self.vllm_config, kv_cache_config, self.device)
+            except (OSError, ValueError, RuntimeError) as error:
+                self.calibration_identity_error = str(error)
+                if self.tree_config.amtb_calibration_profile is not None:
+                    raise ValueError(
+                        "Cannot verify the calibration deployment identity; keep a fresh native OFF engine"
+                    ) from error
+                logger.warning("Continuous calibration identity unavailable: %s", error)
+            finally:
+                self.calibration_identity_prepare_s = time.perf_counter() - identity_start
+            if self.tree_config.amtb_calibration_profile is not None:
+                profile_start = time.perf_counter()
+                self.adaptive_budget.profile = BudgetProfile.from_dict(
+                    self.tree_config.amtb_calibration_profile,
+                    self.calibration_identity,
+                    self.backend_capabilities,
+                )
+                self.calibration_profile_load_s = time.perf_counter() - profile_start
 
     def propose(
         self,

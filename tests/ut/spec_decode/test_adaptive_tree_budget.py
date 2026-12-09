@@ -20,6 +20,12 @@ _BUDGET = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = _BUDGET
 _SPEC.loader.exec_module(_BUDGET)
 AdaptiveTreeBudget, select_budget = _BUDGET.AdaptiveTreeBudget, _BUDGET.select_budget
+_CAP_SPEC = importlib.util.spec_from_file_location(
+    "_native_tree_backend_cpu", _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/calibration_profile.py"
+)
+_CAPABILITIES = importlib.util.module_from_spec(_CAP_SPEC)
+sys.modules[_CAP_SPEC.name] = _CAPABILITIES
+_CAP_SPEC.loader.exec_module(_CAPABILITIES)
 
 
 def batch(mapping, *, prefill=False, tokens=None):
@@ -240,7 +246,7 @@ class _DraftIds:
         self.req_ids, self.draft_token_ids = req_ids, draft_token_ids
 
 
-def _production_chain(mode="ON"):
+def _production_chain(mode="ON", profile="finite8_15_32_v1", fixed_budget=15):
     spec = importlib.util.find_spec("vllm")
     if spec is None or not spec.submodule_search_locations:
         raise RuntimeError("A discoverable vLLM source dependency is required")
@@ -279,6 +285,9 @@ def _production_chain(mode="ON"):
     namespace = {
         "torch": torch,
         "AdaptiveTreeBudget": AdaptiveTreeBudget,
+        "CONTINUOUS_PROFILE": _BUDGET.CONTINUOUS_PROFILE,
+        "ContinuousTreeBudget": _BUDGET.ContinuousTreeBudget,
+        "tree_backend": _CAPABILITIES.tree_backend,
         "logger": Mock(),
         "TreeLayout": lambda **fields: SimpleNamespace(**fields),
         "TreeGraphStats": Mock,
@@ -287,7 +296,11 @@ def _production_chain(mode="ON"):
     builder_path = _ROOT / "vllm_ascend/worker/v2/spec_decode/tree/mega_tree_builder.py"
     _exec_ast([_selected_class(builder_path, "DFlash2MegaTreeBuilder")], builder_path, namespace)
     cfg = SimpleNamespace(
-        amtb=mode, amtb_profile="finite8_15_32_v1" if mode == "ON" else None, budget=48, candidate_size=64
+        amtb=mode,
+        amtb_profile=profile if mode == "ON" else None,
+        budget=48,
+        candidate_size=64,
+        amtb_fixed_budget=fixed_budget if profile == "continuous_v2" else None,
     )
     namespace["get_ascend_config"] = lambda: SimpleNamespace(tree_spec_config=cfg)
 
@@ -379,6 +392,23 @@ def _production_chain(mode="ON"):
 
 
 class TestActualAdaptivePublication(unittest.TestCase):
+    def test_capacity_nomination_uses_existing_draft_publication_and_does_not_change_tokens(self):
+        chain = _production_chain(profile="continuous_v2", fixed_budget=24)
+        chain.speculator.tree_config.amtb_live_reclaim = True
+        chain.speculator.adaptive_budget.configure_capacity(625)
+        residents = {}
+        for index in range(3):
+            req = f"r{index}"
+            residents[req] = index
+            self.step(chain, residents, prefill=True, batch_mapping={req: index})
+            result = self.consume(chain)
+            self.assertFalse(result.draft_capacity_limited)
+        self.step(chain, residents)
+        result = self.consume(chain)
+        self.assertTrue(result.draft_capacity_limited)
+        self.assertEqual([len(row) for row in result.draft_token_ids], [15, 15, 15])
+        self.assertTrue(all(len(request.spec_token_ids) == 15 for request in chain.scheduler.requests.values()))
+
     def native_layout(self, rows, capacity):
         return SimpleNamespace(
             tokens=_MetadataTensor((rows, capacity), "int64"),
@@ -432,9 +462,9 @@ class TestActualAdaptivePublication(unittest.TestCase):
         self.assertFalse(controller.built)
         self.assertEqual(chain.handler._pending_counts, {})
 
-    def step(self, chain, residents, *, prefill=False, skipped=False):
+    def step(self, chain, residents, *, prefill=False, skipped=False, batch_mapping=None):
         chain.states.req_id_to_index = dict(residents)
-        current = batch(residents, prefill=prefill)
+        current = batch(residents if batch_mapping is None else batch_mapping, prefill=prefill)
         current.tree_acceptance = None
         current.idx_mapping = current.idx_mapping_np
         with patch.dict(sys.modules, chain.modules):
@@ -570,7 +600,16 @@ class TestActualAdaptivePublication(unittest.TestCase):
         namespace = {}
         _exec_ast([_selected_class(path, "TreeSpecConfig", ("validate_runtime",))], path, namespace)
         validate = namespace["TreeSpecConfig"].validate_runtime
-        cfg = SimpleNamespace(amtb="ON", amtb_profile="finite8_15_32_v1", budget=48)
+        cfg = SimpleNamespace(
+            amtb="ON",
+            backend="megatree",
+            amtb_profile="finite8_15_32_v1",
+            budget=48,
+            amtb_fixed_budget=None,
+            amtb_max_budget=None,
+            amtb_calibration_profile=None,
+            amtb_live_reclaim=False,
+        )
         spec = SimpleNamespace(
             draft_model_config=SimpleNamespace(architectures=["DFlash2DraftModel"]),
             use_dflash=lambda: True,
@@ -605,6 +644,14 @@ class TestActualAdaptivePublication(unittest.TestCase):
         )
         with patch.dict(sys.modules, {"torch": chain.torch}):
             validate(cfg, runtime)
+            cfg.amtb_live_reclaim = True
+            with self.assertRaisesRegex(ValueError, "continuous MegaTree"):
+                validate(cfg, runtime)
+            cfg.amtb_live_reclaim = False
+            previous_profile = cfg.amtb_profile
+            cfg.amtb_profile, cfg.amtb_fixed_budget, cfg.amtb_live_reclaim = "continuous_v2", 24, True
+            validate(cfg, runtime)
+            cfg.amtb_profile, cfg.amtb_fixed_budget, cfg.amtb_live_reclaim = previous_profile, None, False
             for capacity in (15, 24, 32, 48):
                 cfg.amtb, cfg.budget = "OFF", capacity
                 validate(cfg, runtime)
@@ -615,6 +662,28 @@ class TestActualAdaptivePublication(unittest.TestCase):
                 cfg.amtb, cfg.budget = "ON", capacity
                 with self.assertRaisesRegex(ValueError, "C48"):
                     validate(cfg, runtime)
+            cfg.budget, cfg.amtb_profile, cfg.amtb_fixed_budget = 48, "continuous_v2", 15
+            cfg.amtb_fixed_budget, cfg.amtb_max_budget = 24, 24
+            validate(cfg, runtime)
+            cfg.amtb_fixed_budget, cfg.amtb_max_budget = 15, None
+            for limit in (1, 4, 8):
+                runtime.scheduler_config.max_num_seqs = limit
+                validate(cfg, runtime)
+            for limit in (0, 9, True):
+                runtime.scheduler_config.max_num_seqs = limit
+                with self.assertRaisesRegex(ValueError, "max_num_seqs"):
+                    validate(cfg, runtime)
+            cfg.amtb_fixed_budget = None
+            with self.assertRaisesRegex(ValueError, "calibrated profile"):
+                validate(cfg, runtime)
+            cfg.amtb_fixed_budget, cfg.amtb_calibration_profile = 15, {}
+            with self.assertRaisesRegex(ValueError, "without a fixed action"):
+                validate(cfg, runtime)
+            cfg.amtb_calibration_profile, cfg.amtb_fixed_budget = None, None
+            cfg.amtb_profile, runtime.scheduler_config.max_num_seqs = "finite8_15_32_v1", 4
+            with self.assertRaisesRegex(ValueError, "max_num_seqs"):
+                validate(cfg, runtime)
+            runtime.scheduler_config.max_num_seqs = 8
             cfg.budget, cfg.amtb_profile = 48, None
             with self.assertRaisesRegex(ValueError, "explicit"):
                 validate(cfg, runtime)
