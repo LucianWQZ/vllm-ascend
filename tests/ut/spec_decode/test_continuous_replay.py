@@ -345,6 +345,65 @@ class ContinuousReplayTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "state-pool limit"):
                 replay.cache_options(SimpleNamespace(num_gpu_blocks=value))
 
+    def test_calibrated_pool_reuses_already_loaded_configuration(self):
+        profile = {"identity": {"resource_limits": {"num_blocks": 2198}}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            path.write_text(json.dumps(profile))
+            args = SimpleNamespace(
+                amtb="ON",
+                native_budget=48,
+                hard_budget_cap=None,
+                amtb_profile="continuous_v2",
+                fixed_budget=None,
+                calibration_profile=str(path),
+                num_gpu_blocks=None,
+                target_only=False,
+            )
+            with patch.object(common, "read", wraps=common.read) as read:
+                config = replay.tree_configuration(args)
+                self.assertEqual({"num_gpu_blocks_override": 2198}, replay.cache_options(args, config))
+                args.num_gpu_blocks = 2176
+                self.assertEqual({"num_gpu_blocks_override": 2176}, replay.cache_options(args, config))
+                read.assert_called_once_with(str(path))
+
+    def test_pool_profile_does_not_change_off_target_only_or_uncalibrated_starts(self):
+        for mode, target_only, profile in (("OFF", False, "unused"), ("ON", True, "unused"), ("ON", False, None)):
+            args = SimpleNamespace(
+                amtb=mode,
+                target_only=target_only,
+                calibration_profile=profile,
+                num_gpu_blocks=None,
+            )
+            with (
+                self.subTest(mode=mode, target_only=target_only, profile=profile),
+                patch.object(common, "read", side_effect=AssertionError("Profile must not be read")),
+            ):
+                self.assertEqual({}, replay.cache_options(args, {}))
+                self.assertEqual({}, replay.cache_options(args))
+                args.num_gpu_blocks = 2176
+                self.assertEqual({"num_gpu_blocks_override": 2176}, replay.cache_options(args, {}))
+
+    def test_invalid_profile_pool_is_rejected_without_rereading_disk(self):
+        args = SimpleNamespace(
+            amtb="ON",
+            target_only=False,
+            calibration_profile="already_loaded",
+            num_gpu_blocks=None,
+        )
+        profiles = [{}, {"identity": {}}, {"identity": {"resource_limits": {}}}]
+        profiles += [
+            {"identity": {"resource_limits": {"num_blocks": value}}} for value in (None, 0, -1, True, 2198.0, "2198")
+        ]
+        for profile in profiles:
+            with self.subTest(profile=profile), patch.object(common, "read") as read:
+                with self.assertRaisesRegex(ValueError, "positive integer num_blocks"):
+                    replay.cache_options(args, {"amtb_calibration_profile": profile})
+                read.assert_not_called()
+        with patch.object(common, "read") as read, self.assertRaisesRegex(ValueError, "positive integer num_blocks"):
+            replay.cache_options(args, {})
+        read.assert_not_called()
+
     def test_customer_cap_rejects_native_action_without_silently_changing_it(self):
         args = SimpleNamespace(
             amtb="OFF",

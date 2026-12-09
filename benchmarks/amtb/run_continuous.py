@@ -353,14 +353,33 @@ def decoding_options(args, config):
     }
 
 
-def cache_options(args):
-    """Keep a deployment's state pool identical across candidate instances.
+def cache_options(args, tree_config=None):
+    """Reuse a calibrated ON pool unless the user supplies an explicit limit.
 
-    The pinned core patch rejects a requested pool larger than the capacity
-    actually profiled on either worker. A smaller pool is an explicit resource
-    limit, not evidence that lowering a tree budget releases live state.
+    OFF, target-only and uncalibrated starts retain their native pool behavior.
+    Reusing a profile's pool is not a new natural-capacity optimization. Native
+    profiling still rejects an override beyond either worker's safe memory,
+    and the worker still checks the complete calibration identity.
     """
     blocks = getattr(args, "num_gpu_blocks", None)
+    if (
+        blocks is None
+        and getattr(args, "amtb", "OFF") == "ON"
+        and not getattr(args, "target_only", False)
+        and getattr(args, "calibration_profile", None)
+    ):
+        profile = (
+            common.read(args.calibration_profile)
+            if tree_config is None
+            else tree_config.get("amtb_calibration_profile")
+        )
+        identity = profile.get("identity") if isinstance(profile, dict) else None
+        limits = identity.get("resource_limits") if isinstance(identity, dict) else None
+        blocks = limits.get("num_blocks") if isinstance(limits, dict) else None
+        common.require(
+            type(blocks) is int and blocks > 0,
+            "Calibration profile must declare a positive integer num_blocks for native pool reuse",
+        )
     common.require(blocks is None or type(blocks) is int and blocks > 0, "Positive integer state-pool limit required")
     return {} if blocks is None else {"num_gpu_blocks_override": blocks}
 
@@ -432,7 +451,6 @@ def execute(args):
     warm_rows = load_requests(args.warmup_file) if args.warmup_file else plans[0]["rows"]
     common.require(1 <= args.warmup_requests <= len(warm_rows), "Nonempty warmup required")
     common.require(args.repeats >= 1, "Positive repeat count required")
-    pool_options = cache_options(args)
     out = Path(args.output)
     common.require(not out.exists(), "Fresh output directory required")
     out.mkdir(parents=True)
@@ -448,6 +466,14 @@ def execute(args):
     # OFF uses the requested native default; it is not silently changed to48.
     preparation = time.perf_counter()
     config = tree_configuration(args)
+    pool_options = cache_options(args, config)
+    raw["state_pool_configuration"] = {
+        "source": (
+            "explicit" if getattr(args, "num_gpu_blocks", None) is not None else "profile" if pool_options else "native"
+        ),
+        "user_num_gpu_blocks": getattr(args, "num_gpu_blocks", None),
+        "num_gpu_blocks_override": pool_options.get("num_gpu_blocks_override"),
+    }
     decoding = decoding_options(args, config)
     raw["deployment_configuration_prepare_s"] = time.perf_counter() - preparation
     cold = time.perf_counter()

@@ -508,7 +508,7 @@ class TestCalibrationCollector(unittest.TestCase):
         return plan, args
 
     def test_customer_cap_and_context_scope_preflight(self):
-        capped = {"reference_budget": 24, "hard_budget_cap": 24, "budgets": [15, 24]}
+        capped = {"reference_budget": 24, "hard_budget_cap": 24, "budgets": [15, 24], "num_gpu_blocks": 1000}
         invalid = [
             ({"hard_budget_cap": 24, "budgets": [15, 24]}, "reference_budget"),
             ({**capped, "reference_budget": 32}, "hard_budget_cap"),
@@ -521,6 +521,10 @@ class TestCalibrationCollector(unittest.TestCase):
             ({"num_gpu_blocks": True}, "num_gpu_blocks"),
             ({"num_gpu_blocks": 0}, "num_gpu_blocks"),
             ({"num_gpu_blocks": 1000.0}, "num_gpu_blocks"),
+            ({"native_pool_safety_blocks": True}, "native_pool_safety_blocks"),
+            ({"native_pool_safety_blocks": -1}, "native_pool_safety_blocks"),
+            ({"native_pool_safety_blocks": 3}, "native_pool_safety_blocks"),
+            ({"num_gpu_blocks": 1000, "native_pool_safety_blocks": 1}, "must be0"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -531,6 +535,7 @@ class TestCalibrationCollector(unittest.TestCase):
                 self.assertEqual(result["reference_budget"], changes.get("reference_budget", 48))
                 self.assertEqual(result["hard_budget_cap"], changes.get("hard_budget_cap", 48))
                 self.assertEqual(result["num_gpu_blocks"], changes.get("num_gpu_blocks"))
+                self.assertEqual(result["native_pool_safety_blocks"], 0 if "num_gpu_blocks" in changes else 2)
             for changes, error in invalid + [
                 ({"min_context": 1}, "narrow context"),
                 ({"max_context": 1024}, "narrow context"),
@@ -547,6 +552,22 @@ class TestCalibrationCollector(unittest.TestCase):
                         self.subTest(changes=changes, run=run),
                         patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model")),
                         self.assertRaisesRegex(ValueError, error),
+                    ):
+                        self.collector.collect(args)
+                self.assertFalse(args.output.exists())
+
+    def test_native_pool_requires_c48_reference_before_any_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for reference in (15, 24):
+                plan, args = self.plan_fixture(root, reference_budget=reference, hard_budget_cap=24, budgets=[15, 24])
+                args.plan.write_text(json.dumps(plan))
+                for run in (False, True):
+                    args.run = run
+                    with (
+                        self.subTest(reference=reference, run=run),
+                        patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model")),
+                        self.assertRaisesRegex(ValueError, "reference_budget48"),
                     ):
                         self.collector.collect(args)
                 self.assertFalse(args.output.exists())
@@ -573,7 +594,7 @@ class TestCalibrationCollector(unittest.TestCase):
                 ("ON_pool", "resource limits"),
                 ("ON_source", "source contracts differ"),
                 ("ON_eos", "EOS contract changed"),
-                ("ON_second_resources", "resource identity changed"),
+                ("ON_second_resources", "resource limits"),
             )
         ]
         for reference_budget, cap, damage, error in cases:
@@ -588,7 +609,7 @@ class TestCalibrationCollector(unittest.TestCase):
                     else {"reference_budget": reference_budget, "hard_budget_cap": cap, "budgets": [15, 24]}
                 )
                 plan, args = self.plan_fixture(root, **changes)
-                if damage in ("OFF_pool", "ON_pool"):
+                if cap < 48 or damage in ("OFF_pool", "ON_pool"):
                     plan["num_gpu_blocks"] = 2000
                 args.plan.write_text(json.dumps(plan))
                 args.run = True
@@ -677,12 +698,21 @@ class TestCalibrationCollector(unittest.TestCase):
                 if plan.get("num_gpu_blocks") is not None:
                     self.assertEqual(calls[0][calls[0].index("--num-gpu-blocks") + 1], str(plan["num_gpu_blocks"]))
                 if len(calls) > 1:
+                    self.assertEqual(
+                        calls[1][calls[1].index("--num-gpu-blocks") + 1],
+                        str(plan.get("num_gpu_blocks", 998)),
+                    )
                     self.assertEqual(calls[1][calls[1].index("--native-budget") + 1], "48")
                     self.assertEqual(calls[1][calls[1].index("--hard-budget-cap") + 1], str(cap))
                     self.assertEqual(calls[1][calls[1].index("--fixed-budget") + 1], "15")
                     if plan.get("num_gpu_blocks") is not None:
                         self.assertEqual(calls[1][calls[1].index("--num-gpu-blocks") + 1], str(plan["num_gpu_blocks"]))
                 self.assertFalse((args.output / "profile.json").exists())
+                if cap == 48 and damage is None:
+                    state = json.loads((args.output / "collection_state.json").read_text())
+                    self.assertEqual(state["calibration_pool"]["native_reference_num_gpu_blocks"], 1000)
+                    self.assertEqual(state["calibration_pool"]["resolved_num_gpu_blocks"], 998)
+                    self.assertEqual(state["runs"][0]["actual_identity"]["resource_limits"]["num_blocks"], 1000)
 
     def test_dry_plan_and_model_call_bound_do_not_load_models(self):
         with tempfile.TemporaryDirectory() as directory:

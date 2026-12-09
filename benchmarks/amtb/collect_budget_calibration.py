@@ -210,7 +210,17 @@ def collect(args):
         type(plan["max_num_seqs"]) is int and 1 <= plan["max_num_seqs"] <= caps.max_requests,
         "Unsupported continuous request capacity",
     )
-    pool_blocks = plan.get("num_gpu_blocks")
+    requested_pool_blocks = plan.get("num_gpu_blocks")
+    pool_blocks = requested_pool_blocks
+    native_pool_safety_blocks = plan.get("native_pool_safety_blocks", 2 if requested_pool_blocks is None else 0)
+    require(
+        type(native_pool_safety_blocks) is int and 0 <= native_pool_safety_blocks <= 2,
+        "native_pool_safety_blocks must be an integer in0..2 for this backend",
+    )
+    require(
+        requested_pool_blocks is None or native_pool_safety_blocks == 0,
+        "Explicit num_gpu_blocks is exact; native_pool_safety_blocks must be0",
+    )
     require(
         pool_blocks is None or type(pool_blocks) is int and pool_blocks > 0,
         "Positive integer num_gpu_blocks required",
@@ -228,6 +238,13 @@ def collect(args):
         "Candidates, fallback and reference_budget must not exceed hard_budget_cap; set reference_budget explicitly",
     )
     require(plan["fallback_budget"] in budgets, "Known conservative fallback must be measured")
+    # Every fixed candidate uses physical C48. A narrower native reference can
+    # have a larger natural pool that is not safe for that physical layout.
+    require(
+        requested_pool_blocks is not None or reference_budget == 48,
+        "Automatic C48 pool calibration requires reference_budget48; "
+        "set an explicit safe num_gpu_blocks for a narrower native reference",
+    )
     require(len(budgets) + 1 <= args.max_model_loads, "Calibration model-load bound is too small")
     require(args.max_seconds > 0 and args.max_services > 0, "Finite positive calibration bounds required")
     require(0 < args.max_seconds < float("inf"), "Finite calibration deadline required")
@@ -276,6 +293,8 @@ def collect(args):
             "reference_budget": reference_budget,
             "hard_budget_cap": hard_budget_cap,
             "num_gpu_blocks": pool_blocks,
+            "pool_resolution": "explicit" if requested_pool_blocks is not None else "native_reference48",
+            "native_pool_safety_blocks": native_pool_safety_blocks,
             "runner_available": runner.is_file(),
             "model_loads": len(budgets) + 1,
             "measured_services": len(loads) * repeats * (len(budgets) + 1),
@@ -289,6 +308,13 @@ def collect(args):
         "reference_budget": reference_budget,
         "hard_budget_cap": hard_budget_cap,
         "devices": os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
+        "calibration_pool": {
+            "requested_mode": "explicit" if requested_pool_blocks is not None else "native_reference48",
+            "requested_num_gpu_blocks": requested_pool_blocks,
+            "resolved_num_gpu_blocks": pool_blocks,
+            "native_pool_safety_blocks": native_pool_safety_blocks,
+            "native_reference_purpose": "capacity-discovery-and-output-quality-only",
+        },
         "runs": [],
         "complete": False,
         "limits": {
@@ -358,6 +384,31 @@ def collect(args):
                 and (pool_blocks is None or limits.get("num_blocks") == pool_blocks),
                 "Actual calibration resource limits differ from the plan",
             )
+            if budget is None and requested_pool_blocks is None:
+                # actual_identity already required equal TP0/1 identities. Use
+                # the native planner's real common pool, never npu-smi or a
+                # copied profile identity. Every following fresh worker still
+                # validates this explicit limit against its own byte profile.
+                resolved_pool = limits.get("num_blocks")
+                require(
+                    type(resolved_pool) is int and resolved_pool > 0,
+                    "Native reference must expose its actual positive pool",
+                )
+                # The native run is a quality oracle, not a cost sample. Keep
+                # its real identity/raw untouched; every costed candidate runs
+                # at the exact, smaller pool and supplies its actual identity.
+                pool_blocks = resolved_pool - native_pool_safety_blocks
+                require(pool_blocks > 0, "Native pool does not cover the startup safety margin")
+                state["calibration_pool"].update(
+                    native_reference_num_gpu_blocks=resolved_pool,
+                    resolved_num_gpu_blocks=pool_blocks,
+                    native_reference_raw=str(job / "service" / "raw_results.json"),
+                )
+                write(args.output / "collection_state.json", state)
+            if budget is None:
+                state["calibration_pool"]["native_reference_num_gpu_blocks"] = limits["num_blocks"]
+            else:
+                state["calibration_pool"]["actual_candidate_num_gpu_blocks"] = limits["num_blocks"]
             eos_ids = raw.get("eos_identity", {}).get("effective_ids")
             require(
                 eos_ids and all(type(token) is int and token >= 0 for token in eos_ids),
@@ -491,7 +542,10 @@ def collect(args):
             relative_tolerance=args.relative_tolerance,
             max_samples=args.max_services,
         )
-        write(args.output / "profile.json", {**profile.to_dict(), "calibration_summary": summary})
+        write(
+            args.output / "profile.json",
+            {**profile.to_dict(), "calibration_summary": summary, "calibration_pool": state["calibration_pool"]},
+        )
         module.BudgetProfile.load(args.output / "profile.json", identity, caps)
         state.update(complete=True, calibration_summary=summary)
         return state
