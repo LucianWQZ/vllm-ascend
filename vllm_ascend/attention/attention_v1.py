@@ -78,7 +78,7 @@ SWA_INT_MAX = 2147483647
 _FIA_WORKSPACE_KEY = "npu_fused_infer_attention_score.workspace"
 _FIA_V2_WORKSPACE_KEY = "npu_fused_infer_attention_score_v2.workspace"
 _PA_WORKSPACE_KEY = "npu_paged_attention.workspace"
-_AMTB_UNIFORM_TREE_QUERY_WIDTHS = (16, 33)
+_AMTB_UNIFORM_TREE_QUERY_WIDTHS = (16, 25, 33)
 
 
 @register_backend(AttentionBackendEnum.CUSTOM, "ASCEND")

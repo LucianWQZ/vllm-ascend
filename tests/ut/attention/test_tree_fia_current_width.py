@@ -101,6 +101,15 @@ def load_methods(context):
     names = {"_tree_fia_bsnd_shape", "_bsnd_tree_attn_mask", "_tree_fia_current_bsnd_shape", "_forward_tree_decode_fia"}
     methods = [copy.deepcopy(node) for node in owner.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert len(methods) == len(names)
+    widths = [
+        copy.deepcopy(node)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "_AMTB_UNIFORM_TREE_QUERY_WIDTHS" for target in node.targets
+        )
+    ]
+    assert len(widths) == 1
     native = copy.deepcopy(next(node for node in methods if node.name == "_forward_tree_decode_fia"))
     insertion = ast.parse(
         "if shape is None:\n"
@@ -112,7 +121,12 @@ def load_methods(context):
     native.name = "native_forward"
     owner.bases, owner.keywords, owner.decorator_list, owner.body = [], [], [], methods
     program = ast.Module(
-        body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), owner, native],
+        body=[
+            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+            *widths,
+            owner,
+            native,
+        ],
         type_ignores=[],
     )
     namespace = {
@@ -122,7 +136,6 @@ def load_methods(context):
         "tree_verify_shape": lambda tokens: (tokens // 49, 49) if tokens > 0 and tokens % 49 == 0 else None,
         "AttentionMaskBuilder": lambda device: context.builder,
         "_EXTRA_CTX": context.extra,
-        "_AMTB_UNIFORM_TREE_QUERY_WIDTHS": (16, 33),
     }
     exec(compile(ast.fix_missing_locations(program), str(SOURCE), "exec"), namespace)
     impl = namespace["AscendAttentionBackendImpl"]()
@@ -170,7 +183,7 @@ class Fixture:
             self.table,
             self.metadata,
             self.lengths,
-            self.rows * self.width,
+            self.query.shape[0],
             self.rows,
         )
         return result.values(), list(self.calls)
@@ -207,9 +220,12 @@ class TestCurrentTreeFia(unittest.TestCase):
         self.assertEqual(len(calls), len(native_calls))
 
     def test_uniform_rows_have_identical_per_request_arguments(self):
-        for rows, width in itertools.product((1, 2, 4, 8), (16, 33)):
-            with self.subTest(rows=rows, width=width):
+        for rows, width, profile in itertools.product(
+            (1, 2, 4, 8), (16, 25, 33), ("finite8_15_32_v1", "continuous_v2")
+        ):
+            with self.subTest(rows=rows, width=width, profile=profile):
                 fixture = Fixture(rows, width)
+                fixture.config.amtb_profile = profile
                 native_result, native_calls = fixture.run(native=True)
                 result, calls = fixture.run()
                 self.assertEqual(result, native_result)
@@ -217,6 +233,29 @@ class TestCurrentTreeFia(unittest.TestCase):
                 self.assertEqual(len(native_calls), rows)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0]["query"].shape, (rows, width, 2, 4))
+
+    def test_uniform25_rejects_prefill_and_inexact_host_lengths(self):
+        for field, value in (
+            ("num_prefills", 1),
+            ("num_decodes", 3),
+            ("num_actual_tokens", 99),
+            ("actual_seq_lengths_q", [25, 50, 75, 99]),
+        ):
+            with self.subTest(field=field):
+                fixture = Fixture(4, 25)
+                fixture.config.amtb_profile = "continuous_v2"
+                setattr(fixture.metadata, field, value)
+                self.assertIsNone(fixture.impl._tree_fia_current_bsnd_shape(fixture.query, fixture.metadata, 100, 4))
+
+    def test_pending15_and24_keeps_independent_per_request_calls(self):
+        fixture = Fixture(2, 25)
+        fixture.config.amtb_profile = "continuous_v2"
+        fixture.query = View((41, 2, 4))
+        fixture.metadata.num_actual_tokens = 41
+        fixture.metadata.actual_seq_lengths_q = [16, 41]
+        self.assert_original(fixture)
+        _, calls = fixture.run()
+        self.assertEqual([call["query"].shape[1] for call in calls], [16, 25])
 
     def test_physical_width_fastpath_precedes_new_selector(self):
         fixture = Fixture(4, 49)
@@ -281,7 +320,7 @@ class TestCurrentTreeFia(unittest.TestCase):
                 fixture = Fixture()
                 setattr(fixture.metadata, field, value)
                 self.assertIsNone(fixture.impl._tree_fia_current_bsnd_shape(fixture.query, fixture.metadata, 64, 4))
-        for width in (1, 15, 17, 25, 32):
+        for width in (1, 15, 17, 24, 26, 32):
             self.assert_original(Fixture(4, width))
         fixture = Fixture()
         for tokens, rows in ((True, 4), (64, True), (0, 0), (144, 9)):
