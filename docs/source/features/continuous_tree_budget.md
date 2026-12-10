@@ -5,6 +5,8 @@ to arrive. A finished request can be replaced before older requests finish.
 Deployment calibration produces a small reusable policy; online execution
 reads host scheduling information and chooses among its legal measured sizes.
 
+See the [uniform-query execution follow-up](continuous_tree_budget_execution.md) for its separate source and confirmation.
+
 The feature is disabled by default. This document covers controlled CSV
 local-engine replay. Lifecycle, calibration and profile reuse have actual device
 evidence; independent ON/OFF gain is confirmed in the declared CSV contract.
