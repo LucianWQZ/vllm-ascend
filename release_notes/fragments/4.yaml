@@ -1,0 +1,4 @@
+pr: 4
+entries:
+  - category: performance
+    text: Users of the qualified A3 eager continuous AMTB CSV workload can batch complete 25-token verification rows when the controller selects 24 non-root nodes within storage for 48 non-root nodes. Existing eager, layout, mask and mixed-row fallback guards remain enabled.
