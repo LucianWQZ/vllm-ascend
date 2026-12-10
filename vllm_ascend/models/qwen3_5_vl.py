@@ -204,6 +204,58 @@ class _AscendVLPreprocessMixin:
 
     def __init__(self, *, vllm_config, prefix="model"):
         super().__init__(vllm_config=vllm_config, prefix=prefix)
+        from vllm_ascend.ascend_config import get_ascend_config
+        from vllm_ascend.ops.layernorm import AscendGemmaRMSNorm
+
+        numerics = get_ascend_config().target_numerics
+        if numerics in (
+            "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+            "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+        ):
+            # Mark only this Target language model, excluding vision and drafter.
+            sites = [
+                f"layers.{index}.{suffix}"
+                for index in range(64)
+                for suffix in ("input_layernorm", "post_attention_layernorm")
+            ] + ["norm"]
+            try:
+                norms = [self.language_model.model.get_submodule(site) for site in sites]
+            except AttributeError as exc:
+                raise ValueError("The fixed-row Target norm requires all 129 qualified model sites") from exc
+            if (
+                len({id(module) for module in norms}) != 129
+                or any(not isinstance(module, AscendGemmaRMSNorm) for module in norms)
+                or any(module.weight.shape != (5120,) for module in norms)
+            ):
+                raise ValueError("The fixed-row Target norm is qualified for the 64-layer, width-5120 model")
+            for module in norms:
+                module._target_numerics = numerics
+        if numerics in (
+            "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+            "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+        ):
+            from vllm_ascend.attention.attention_v1 import AscendAttentionBackendImpl
+            from vllm_ascend.ops.stable_linear import enable_target_reference_matrix_methods
+
+            enable_target_reference_matrix_methods(
+                self.language_model,
+                decoder_row_tile=64 if numerics == "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5" else 16,
+                head_row_tile=64 if numerics == "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5" else 16,
+            )
+            attention_sites = [
+                self.language_model.model.get_submodule(f"layers.{index}.self_attn.attn").impl
+                for index in range(3, 64, 4)
+            ]
+            if len({id(impl) for impl in attention_sites}) != 16 or any(
+                type(impl) is not AscendAttentionBackendImpl
+                or impl.sinks is not None
+                or impl.sliding_window is not None
+                or getattr(impl, "kv_sharing_target_layer_name", None)
+                for impl in attention_sites
+            ):
+                raise ValueError("Common QS1 reference requires its 16 ordinary Target attention sites")
+            for impl in attention_sites:
+                impl._target_numerics = numerics
         self.input_norm = build_mm_input_norm(self.model_config)
         # Ascend normalizes before the ViT, including encoder graph selection.
         # Upstream also installs a normalizer inside the ViT as of v0.32;

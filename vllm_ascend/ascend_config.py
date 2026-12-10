@@ -413,6 +413,17 @@ class TreeSpecConfig:
     amtb_max_budget: Literal[15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
     amtb_live_reclaim: bool = Field(default=False, strict=True)
+    # A profile is specific to its measured data contract. This identity is
+    # not a claim that natural-task numerical correctness has been qualified.
+    amtb_workload_scope: Literal[
+        "csv-columnmap-v1",
+        "gsm8k-natural-v1/question-only/cap512",
+        "gsm8k-natural-v1/question-only/cap1024",
+        "gsm8k-natural-v1/question-only/cap1536",
+        "gsm8k-natural-v1/concise-final-v1/cap512",
+        "gsm8k-natural-v1/concise-final-v1/cap1024",
+        "gsm8k-natural-v1/concise-final-v1/cap1536",
+    ] = "csv-columnmap-v1"
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         if getattr(self, "backend", "megatree") != "megatree":
@@ -733,6 +744,10 @@ class AscendConfig:
     msmonitor_use_daemon: bool = False
     enable_transpose_kv_cache_by_block: bool = True
     weight_nz_mode: int = 1
+    # Common Target arithmetic, independent of the AMTB budget/selector.
+    target_numerics: Literal[
+        "native", "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4", "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5"
+    ] = "native"
 
     # ---- sub-configs (no vllm_config dep): pydantic dict→dataclass coercion ----
     ascend_compilation_config: AscendCompilationConfig = dataclasses.field(default_factory=AscendCompilationConfig)
@@ -798,6 +813,14 @@ class AscendConfig:
     # the max_num_batched_tokens that sequence-parallel writeback corrected).
     def derive_and_validate(self, vllm_config: VllmConfig) -> AscendConfig:
         vc = vllm_config
+        if self.target_numerics != "native":
+            model = vc.model_config
+            if model is None or "Qwen3_5ForConditionalGeneration" not in model.architectures:
+                raise ValueError("Fixed-row Target numerics requires the qualified Qwen3.5 architecture")
+            if str(model.dtype) != "torch.bfloat16" or not model.enforce_eager:
+                raise ValueError("Fixed-row Target numerics currently requires bfloat16 and eager execution")
+            if vc.parallel_config.tensor_parallel_size != 2:
+                raise ValueError("Fixed-row Target numerics is currently qualified for tensor parallel size two")
         engram_config = getattr(vc, "engram_config", None)
         if (
             engram_config is not None
