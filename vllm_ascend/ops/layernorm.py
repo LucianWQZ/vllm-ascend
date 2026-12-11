@@ -110,6 +110,13 @@ class AscendGemmaRMSNorm(GemmaRMSNorm):
         import torch_npu
 
         if residual is not None:
+            if getattr(self, "_target_numerics", "native") in (
+                "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+                "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+            ):
+                from vllm_ascend.ops.stable_norm_ref import fixed_row_tile_add_rms_norm
+
+                return fixed_row_tile_add_rms_norm(x, residual, 1.0 + self.weight, self.variance_epsilon)
             x, _, residual = torch_npu.npu_add_rms_norm(x, residual, 1.0 + self.weight, self.variance_epsilon)
             return x, residual
 

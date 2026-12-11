@@ -64,6 +64,37 @@ def fixtures():
 
 
 class TestTreeBudgetCalibration(unittest.TestCase):
+    def test_true_native_layout_is_validated_without_adaptive_capabilities(self):
+        backend = C.tree_backend("megatree")
+        for capacity in (15, 24, 32, 48):
+            row = dict(
+                backend="megatree",
+                loaded_builder_class="DFlash2MegaTreeBuilder",
+                loaded_builder_source=str(_ROOT / "vllm_ascend/worker/v2/spec_decode/tree/mega_tree_builder.py"),
+                backend_capabilities=None,
+                amtb="OFF",
+                profile=None,
+                builder_common_top64=False,
+                physical_capacity=capacity,
+                native_state_slots=capacity + 1,
+                H=15,
+                pool=64,
+                child_topk=min(64, max(32, 1 << (capacity - 1).bit_length())),
+            )
+            backend.validate_worker(row)
+            for wrong in (
+                {"amtb": "ON"},
+                {"profile": "continuous_v2"},
+                {"builder_common_top64": True},
+                {"native_state_slots": capacity},
+                {"H": 14},
+                {"pool": 32},
+                {"child_topk": 16},
+                {"loaded_builder_class": "DifferentBuilder"},
+            ):
+                with self.subTest(capacity=capacity, wrong=wrong), self.assertRaises(ValueError):
+                    backend.validate_worker(dict(row, **wrong))
+
     def test_reclaim_enable_identity_rejects_cross_flag_profile_reuse(self):
         configured = identity()
         configured["resource_limits"]["live_reclaim_enabled"] = True
@@ -263,7 +294,9 @@ class TestDeploymentIdentity(unittest.TestCase):
             self.assertEqual(profile.choose(4, False, 512, (15, 32)), 32)
 
     def test_actual_deployment_discovery_includes_environment_snapshot(self):
-        tree_config = SimpleNamespace(amtb_max_budget=None, budget=48, amtb_live_reclaim=False)
+        tree_config = SimpleNamespace(
+            amtb_max_budget=None, budget=48, amtb_live_reclaim=False, amtb_profile="continuous_v2"
+        )
         config = SimpleNamespace(
             model_config=SimpleNamespace(dtype="bfloat16", max_model_len=2048),
             speculative_config=SimpleNamespace(draft_model_config=object()),
@@ -275,7 +308,10 @@ class TestDeploymentIdentity(unittest.TestCase):
             "torch_npu": SimpleNamespace(__version__="cpu"),
             "triton": SimpleNamespace(__version__="cpu"),
             "vllm": SimpleNamespace(__version__="cpu", __file__=str(_ROOT / "vllm/__init__.py")),
-            "vllm_ascend.ascend_config": SimpleNamespace(get_tree_spec_config=lambda _: tree_config),
+            "vllm_ascend.ascend_config": SimpleNamespace(
+                get_tree_spec_config=lambda _: tree_config,
+                get_ascend_config=lambda: SimpleNamespace(target_numerics="native"),
+            ),
         }
         topology = "Phy-ID0 Phy-ID1\nPhy-ID0 X SIO\nPhy-ID1 SIO X\n"
         with (
@@ -295,6 +331,8 @@ class TestDeploymentIdentity(unittest.TestCase):
             snapshot.assert_called_once_with()
         self.assertEqual(actual["runtime_versions"]["env.HCCL_OP_EXPANSION_MODE"], "set:AICPU_CacheDisable")
         self.assertEqual(actual["runtime_versions"]["env.FLA_USE_FAST_OPS"], "default")
+        self.assertEqual(actual["runtime_versions"]["target_numerics"], "native")
+        self.assertEqual(actual["execution_mode"], "eager-synchronous-isolated-complete-prefill")
         self.assertTrue(any(path.name == "op.py" for path in digest.call_args_list[1].args[0]))
         C._identity_json(actual)
 

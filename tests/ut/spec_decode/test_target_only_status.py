@@ -65,6 +65,21 @@ class TestTargetOnlyStatus(unittest.TestCase):
     def worker(self):
         return SimpleNamespace(model_runner=runner_fixture(), rank=1, device="npu:1")
 
+    def test_explicit_tree_startup_observation_is_idle_and_cached(self):
+        spec = SimpleNamespace(calibration_identity={"actual_pool": 2196})
+        runner = SimpleNamespace(speculator=spec, tree_runtime_counters=None)
+        worker = SimpleNamespace(model_runner=runner)
+        with self.assertRaisesRegex(RuntimeError, "before warmup"):
+            STATUS._prepare_deployment_observability(worker, {"resident": 1})
+        self.assertIsNone(runner.tree_runtime_counters)
+        STATUS._prepare_deployment_observability(worker, {"resident": 0})
+        counters = runner.tree_runtime_counters
+        counters.target_forwards = 7
+        STATUS._prepare_deployment_observability(worker, {"resident": 0})
+        self.assertIs(counters, runner.tree_runtime_counters)
+        self.assertEqual(counters.target_forwards, 7)
+        self.assertEqual(spec.calibration_identity, {"actual_pool": 2196})
+
     def test_actual_resource_capacity_uses_initialized_pool_and_allocated_shape(self):
         worker = self.worker()
         runner = worker.model_runner
@@ -79,6 +94,23 @@ class TestTargetOnlyStatus(unittest.TestCase):
         self.assertEqual(status["resource_limits"], dict(num_blocks=2176, max_num_seqs=8, max_model_len=2048))
         self.assertIsNone(status["calibration_identity"])
         self.assertFalse(status["speculative_enabled"])
+
+    def test_loaded_runner_source_observes_implementation_beneath_decorator(self):
+        import functools
+
+        namespace = dict(functools=functools, original=NativeSampler.sample)
+        exec(
+            compile(
+                "@functools.wraps(original)\ndef wrapped(*args, **kwargs):\n    return original(*args, **kwargs)\n",
+                "unrelated_context_decorator.py",
+                "exec",
+            ),
+            namespace,
+        )
+        worker = self.worker()
+        worker.model_runner.execute_model = namespace["wrapped"].__get__(worker.model_runner)
+        status = STATUS.target_only_status(worker)
+        self.assertEqual(status["loaded_runner_source"], NativeSampler.sample.__code__.co_filename)
 
     def test_missing_or_invalid_observations_remain_unknown(self):
         worker = self.worker()
@@ -143,6 +175,46 @@ class TestTargetOnlyStatus(unittest.TestCase):
         worker.model_runner.execute_model_state = object()
         with self.assertRaisesRegex(RuntimeError, "must retire"):
             STATUS.target_only_status(worker, synchronize=True)
+
+    def test_actual_sampler_records_mixed_budgets_without_counting_padding(self):
+        workers = [self.worker(), self.worker()]
+        prefill = SimpleNamespace(
+            has_prefill=True,
+            num_tokens=20,
+            num_tokens_after_padding=20,
+            num_reqs=1,
+            num_reqs_after_padding=1,
+            num_draft_tokens_per_req=None,
+        )
+        mixed = SimpleNamespace(
+            has_prefill=False,
+            num_tokens=74,
+            num_tokens_after_padding=76,
+            num_reqs=3,
+            num_reqs_after_padding=4,
+            num_draft_tokens_per_req=[15, 24, 32, 999],
+        )
+        snapshots = []
+        for worker in workers:
+            STATUS.target_only_status(worker)
+            worker.model_runner.sample("prefill", prefill, None)
+            worker.model_runner.sample("mixed", mixed, None)
+            snapshots.append(worker.model_runner.tree_runtime_counters.snapshot())
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertEqual(snapshots[0]["target_budget_histogram"], {"1/0": 1, "3/15": 1, "3/24": 1, "3/32": 1})
+        self.assertEqual(snapshots[0]["target_forwards"], 2)
+        self.assertEqual(snapshots[0]["prefill_forwards"], 1)
+        self.assertEqual(snapshots[0]["logical_query_rows"], 94)
+        self.assertEqual(snapshots[0]["physical_query_rows"], 96)
+        self.assertEqual(snapshots[0]["target_request_rows"], 4)
+        snapshots[0]["target_budget_histogram"]["3/24"] = 999
+        self.assertEqual(workers[0].model_runner.tree_runtime_counters.snapshot()["target_budget_histogram"]["3/24"], 1)
+
+    def test_dummy_batch_does_not_enter_actual_budget_ledger(self):
+        counter = STATUS.TreeRuntimeCounters()
+        counter.observe(SimpleNamespace(is_dummy=True))
+        self.assertEqual(counter.snapshot()["target_budget_histogram"], {})
+        self.assertEqual(counter.snapshot()["target_forwards"], 0)
 
     def test_actual_worker_device_drain_checks_both_sides_and_keeps_counters(self):
         worker = self.worker()

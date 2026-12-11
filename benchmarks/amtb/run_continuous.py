@@ -16,6 +16,11 @@ def load_requests(path):
     rows = common.read(path)
     common.require(type(rows) is list and rows, "Nonempty request list required")
     common.require(len({r["group"] for r in rows}) == len(rows), "Request IDs must be unique")
+    gsm_rows = ["question_sha256" in row for row in rows]
+    common.require(all(gsm_rows) or not any(gsm_rows), "Do not mix GSM8K and CSV runtime inputs")
+    if all(gsm_rows):
+        common.oracle_module("gsm8k_adapter.py").validate_service_inputs(rows)
+        return rows
     oracle = common.oracle_module()
     for row in rows:
         common.require(row["sampling"]["temperature"] == 0, "Greedy inputs required")
@@ -263,6 +268,11 @@ def qualify_service(service, rows, eos_ids, reference):
     """Offline output checks; successful completion alone is insufficient."""
     common.require(service["completed"], "Incomplete services cannot qualify")
     by_group, oracle = {r["group"]: r for r in rows}, common.oracle_module()
+    gsm_rows = ["question_sha256" in row for row in rows]
+    common.require(all(gsm_rows) or not any(gsm_rows), "Mixed workload cannot qualify")
+    is_gsm = all(gsm_rows)
+    if is_gsm:
+        service["workload_identity"] = common.oracle_module("gsm8k_adapter.py").validate_service_inputs(rows)
     window = service.get("injection_window")
     expected = rows if window is None else rows[: service["submitted"]]
     common.require({r["group"] for r in service["requests"]} == {r["group"] for r in expected}, "Request set changed")
@@ -282,6 +292,7 @@ def qualify_service(service, rows, eos_ids, reference):
         common.require(answer["finish_reason"] == "stop", "Truncation or failure cannot qualify")
         common.require(answer["stop_reason"] is None or answer["stop_reason"] in eos_ids, "Unexpected stop reason")
         terminal = next((i for i, token in enumerate(ids) if token in eos_ids), None)
+        common.require(not is_gsm or terminal is not None, "Complete GSM output requires a terminal EOS")
         common.require(terminal is None or terminal == len(ids) - 1, "Output continues beyond EOS")
         common.require(len(ids) <= row["sampling"]["max_tokens"], "Output exceeds the frozen cap")
         record["output_tokens_before_terminal"] = len(ids) if terminal is None else terminal
@@ -289,8 +300,13 @@ def qualify_service(service, rows, eos_ids, reference):
             visible = record.get("window_visible_token_ids", [])
             common.require(ids[: len(visible)] == visible, "Window chunk is not a cumulative final-output prefix")
             record["window_visible_output_tokens"] = min(len(visible), record["output_tokens_before_terminal"])
-        record["oracle"] = oracle.grade(row["text"], answer["text"])
-        common.require(record["oracle"]["passed"], "Exact CSV transformation failed")
+        if is_gsm:
+            # Equal complete greedy output is the systems contract. A shared
+            # mathematically wrong answer stays in the full performance work.
+            record["mathematical_accuracy_evaluated"] = False
+        else:
+            record["oracle"] = oracle.grade(row["text"], answer["text"])
+            common.require(record["oracle"]["passed"], "Exact CSV transformation failed")
         signature = {k: answer[k] for k in ("output_token_ids", "text", "finish_reason", "stop_reason")}
         key = tuple(record["rendered_input_ids"])
         common.require(key not in reference or reference[key] == signature, "Same-input greedy output differs")
@@ -331,6 +347,8 @@ def summarize(service):
 
 def decoding_options(args, config):
     """Keep the auxiliary AR reference genuinely free of drafter/tree state."""
+    mode = getattr(args, "target_numerics", "native")
+    common_numerics = {} if mode == "native" else {"target_numerics": mode}
     if args.target_only:
         common.require(
             args.amtb == "OFF"
@@ -340,7 +358,7 @@ def decoding_options(args, config):
             and getattr(args, "tree_backend", "megatree") == "megatree",
             "Target-only decoding cannot enable tree controls",
         )
-        return {"speculative_config": None, "additional_config": {}}
+        return {"speculative_config": None, "additional_config": common_numerics}
     return {
         "per_request_spec_decode_metrics": "detailed",
         "speculative_config": {
@@ -349,7 +367,7 @@ def decoding_options(args, config):
             "num_speculative_tokens": 15,
             "enforce_eager": True,
         },
-        "additional_config": {"tree_spec_config": config},
+        "additional_config": dict(common_numerics, tree_spec_config=config),
     }
 
 
@@ -397,12 +415,16 @@ def tree_configuration(args):
         "Native OFF budget exceeds --hard-budget-cap; set an explicit legal --native-budget",
     )
     backend = backend_module().tree_backend(getattr(args, "tree_backend", "megatree"))
+    # Merely passing an AMTB profile changes MegaTree's child competition to
+    # common Top64 even when AMTB is OFF. Native references must keep their
+    # actual selector; controlled common-pool comparisons opt in explicitly.
+    common_candidates = getattr(args, "native_selector", "native") == "common_top64"
     config = dict(
         budget=args.native_budget,
         candidate_size=64,
         backend=backend.name,
         amtb=args.amtb,
-        amtb_profile=args.amtb_profile,
+        amtb_profile=args.amtb_profile if args.amtb == "ON" or common_candidates else None,
     )
     if backend.experimental:
         caps = backend.capabilities(args.native_budget)
@@ -466,6 +488,18 @@ def execute(args):
     # OFF uses the requested native default; it is not silently changed to48.
     preparation = time.perf_counter()
     config = tree_configuration(args)
+    populations = [plan["rows"] for plan in plans] + [warm_rows[: args.warmup_requests]]
+    workload_kinds = {"gsm8k" if "question_sha256" in population[0] else "csv" for population in populations}
+    common.require(len(workload_kinds) == 1, "Warmup and every complete service must share a workload")
+    if workload_kinds == {"gsm8k"}:
+        adapter = common.oracle_module("gsm8k_adapter.py")
+        contracts = [adapter.validate_service_inputs(population) for population in populations]
+        common.require(
+            len({(item["template"], item["max_tokens"]) for item in contracts}) == 1,
+            "Warmup and complete GSM8K services must share one template and cap",
+        )
+        config["amtb_workload_scope"] = contracts[0]["profile_scope"]
+        raw["workload_identity"] = contracts[0]
     pool_options = cache_options(args, config)
     raw["state_pool_configuration"] = {
         "source": (
@@ -496,12 +530,30 @@ def execute(args):
     )
     raw["cold_load_and_ready_s"] = time.perf_counter() - cold
     try:
-        loaded = llm.collective_rpc(status_rpc, timeout=30, kwargs={"synchronize": False})
+        if getattr(args, "target_numerics", "native") != "native":
+            binding_start = time.perf_counter()
+            bindings = llm.collective_rpc("common_numerics_status", timeout=90)
+            role = "AR" if args.target_only else f"TREE{config['budget']}"
+            common.oracle_module("reproduce_gsm_numerics.py").check_binding(bindings, role, args.target_numerics)
+            raw["common_numerics_bindings"] = bindings
+            raw["common_numerics_binding_wall_s"] = time.perf_counter() - binding_start
+        identity_start = time.perf_counter()
+        identity_kwargs = {"synchronize": False}
+        if not args.target_only:
+            identity_kwargs["deployment_identity"] = True
+        loaded = llm.collective_rpc(status_rpc, timeout=30, kwargs=identity_kwargs)
+        raw["worker_identity_rpc_wall_s"] = time.perf_counter() - identity_start
         raw["loaded_worker_identity"] = loaded
         if not args.target_only:
             backend = backend_module().tree_backend(args.tree_backend)
             for worker in loaded:
                 backend.validate_worker(worker)
+                common.require(
+                    worker.get("amtb") == config["amtb"]
+                    and worker.get("profile") == config["amtb_profile"]
+                    and worker.get("physical_capacity") == config["budget"],
+                    "Actual worker tree mode/layout differs from the requested reference",
+                )
         source_keys = (
             ("loaded_runner_source", "loaded_sampler_source", "loaded_handler_source")
             if args.target_only
@@ -573,6 +625,16 @@ def main(argv=None):
     parser.add_argument("--output")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
     parser.add_argument(
+        "--target-numerics",
+        choices=(
+            "native",
+            "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+            "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+        ),
+        default="native",
+        help="Common Target numerical implementation, shared by OFF and ON",
+    )
+    parser.add_argument(
         "--live-reclaim", action="store_true", help="Internal: bind fixed calibration to live-reclaim enable identity"
     )
     parser.add_argument(
@@ -583,6 +645,12 @@ def main(argv=None):
     )
     parser.add_argument("--target-only", action="store_true", help="Auxiliary AR reference; no drafter or tree")
     parser.add_argument("--amtb-profile", default="continuous_v2", help="Must match an actually implemented controller")
+    parser.add_argument(
+        "--native-selector",
+        choices=("native", "common_top64"),
+        default="native",
+        help="OFF reference selector: native defaults, or explicit common-Top64 mechanism control",
+    )
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
     parser.add_argument(
         "--fixed-budget", type=int, choices=(15, 24, 32, 48), help="Internal continuous-controller ablation"

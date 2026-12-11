@@ -18,6 +18,7 @@ import regex as re
 
 COMMIT = "3101c7d5072418e28b9008a6636bde82a006892c"
 TRAIN_SHA = "17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465"
+TEST_SHA = "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14"
 MAX_TOKEN_CAPS = (512, 1024, 1536)
 GSM8K_TEMPLATES = ("question-only", "concise-final-v1")
 CONCISE_FINAL_INSTRUCTION = (
@@ -146,6 +147,57 @@ def uniform_sampling_cap(requests):
         caps.add(sampling["max_tokens"])
     require(len(caps) == 1, "Whole GSM8K population must use one uniform cap")
     return caps.pop()
+
+
+def validate_service_inputs(requests):
+    """Validate question-only runtime data; official answers remain offline.
+
+    This checks the frozen request identity and uniform generation contract. It
+    does not claim that a model's generated mathematics is correct.
+    """
+    cap = uniform_sampling_cap(requests)
+    allowed = {
+        "group",
+        "source_index",
+        "source_split",
+        "question_sha256",
+        "text",
+        "sampling",
+        "question_only",
+        "prompt_template",
+        "model_prompt_sha256",
+        "official_data_sha256",
+    }
+    seen, templates, splits = set(), set(), set()
+    for request in requests:
+        require(set(request) <= allowed, "Runtime GSM8K inputs cannot contain answers or extra routing fields")
+        require(type(request.get("group")) is str and request["group"], "Explicit request group required")
+        split, index = request.get("source_split"), request.get("source_index")
+        require(split in ("train", "test"), "Official GSM8K train/test identity required")
+        require(
+            type(index) is int and 0 <= index < (7473 if split == "train" else 1319),
+            "Official zero-based GSM8K source index required",
+        )
+        require((split, index) not in seen, "Repeated official question in one service population")
+        seen.add((split, index))
+        splits.add(split)
+        expected_sha = TRAIN_SHA if split == "train" else TEST_SHA
+        require(
+            request.get("official_data_sha256", expected_sha) == expected_sha,
+            "Official data hash differs from the pinned source",
+        )
+        model_prompt(request)
+        templates.add(request.get("prompt_template", "question-only"))
+    require(len(splits) == 1 and len(templates) == 1, "One split and one template per population required")
+    template = templates.pop()
+    return dict(
+        workload="gsm8k",
+        split=splits.pop(),
+        template=template,
+        max_tokens=cap,
+        profile_scope=f"gsm8k-natural-v1/{template}/cap{cap}",
+        mathematical_accuracy_evaluated=False,
+    )
 
 
 def select_train16(rows, seed, excluded_indices=(), max_tokens=512, gsm_template="question-only"):

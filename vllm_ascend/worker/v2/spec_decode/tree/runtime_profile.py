@@ -131,6 +131,7 @@ def backend_source_files(tree: Path) -> tuple[Path, ...]:
     return (
         tuple(sorted(tree.glob("*.py")))
         + tuple(sorted((ascend_root / "ops/triton/spec_decode/tree").glob("*.py")))
+        + tuple(sorted((ascend_root / "ops").glob("stable_*.py")))
         + tuple(
             ascend_root / path
             for path in (
@@ -151,6 +152,9 @@ def backend_source_files(tree: Path) -> tuple[Path, ...]:
                 "ops/gdn_attn_builder.py",
                 "ops/gdn_tree_triton.py",
                 "attention/attention_v1.py",
+                "ops/linear.py",
+                "ops/layernorm.py",
+                "models/qwen3_5_vl.py",
             )
         )
     )
@@ -184,6 +188,11 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "distributed/device_communicators/shm_broadcast.py",
             "distributed/device_communicators/shm_tensor_arena.py",
             "v1/worker/gpu/spec_decode/utils.py",
+            "v1/worker/gpu/spec_decode/dflash/utils.py",
+            "model_executor/layers/vocab_parallel_embedding.py",
+            "model_executor/layers/linear.py",
+            "model_executor/layers/layernorm.py",
+            "model_executor/models/qwen3_5.py",
             "third_party/flash_linear_attention/ops/fused_recurrent.py",
             "third_party/flash_linear_attention/ops/op.py",
         )
@@ -195,7 +204,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
     except subprocess.SubprocessError as error:
         raise ValueError("Cannot read the actual NPU topology at deployment") from error
     tp = config.parallel_config.tensor_parallel_size
-    from vllm_ascend.ascend_config import get_tree_spec_config
+    from vllm_ascend.ascend_config import get_ascend_config, get_tree_spec_config
 
     tree_config = get_tree_spec_config(config)
     return {
@@ -207,7 +216,11 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
         "tp": tp,
         "dtype": str(config.model_config.dtype),
         "attention_backend": "ascend-native-fia-gdn",
-        "execution_mode": "eager-synchronous-isolated-complete-prefill",
+        "execution_mode": (
+            "eager-synchronous-isolated-complete-prefill"
+            if getattr(tree_config, "amtb_profile", None) not in (None, "fixed_nodes24_v1")
+            else "eager-synchronous-native-prefill"
+        ),
         "runtime_versions": {
             "torch": str(torch.__version__),
             "torch_npu": str(torch_npu.__version__),
@@ -215,6 +228,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "vllm": str(vllm.__version__),
             "cann": _cann_version(),
             "native_execution_sha256": source_digest(core_files),
+            "target_numerics": get_ascend_config().target_numerics,
             **_execution_environment(),
         },
         "resource_limits": {
@@ -224,5 +238,5 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
             "num_blocks": kv_cache_config.num_blocks,
             "live_reclaim_enabled": bool(getattr(tree_config, "amtb_live_reclaim", False)),
         },
-        "workload": WORKLOAD_SCOPE,
+        "workload": getattr(tree_config, "amtb_workload_scope", WORKLOAD_SCOPE),
     }
