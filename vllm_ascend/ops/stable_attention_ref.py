@@ -24,7 +24,25 @@ def mask_indices(mask, kv_length):
 
 def dense_cache(cache, table, kv_length, block_size, heads, dim):
     ids = table[: (kv_length + block_size - 1) // block_size].to(dtype=torch.long)
-    pages = cache.index_select(0, ids)
+    # Paged ND caches can have a padded physical page stride. index_select
+    # materializes that entire strided pool on NPU before selecting a few pages.
+    # The existing tree transport copies the same valid ordered page payloads
+    # directly; the metadata contract already guarantees valid prefix page IDs.
+    if (
+        cache.device.type == "npu"
+        and cache.dtype == torch.bfloat16
+        and cache.ndim == 3
+        and cache.shape[1:] == (block_size, heads * dim)
+        and cache.stride(2) == 1
+        and cache.stride(1) == heads * dim
+        and cache.stride(0) > block_size * heads * dim
+    ):
+        from vllm_ascend.ops.triton.spec_decode.tree.kv_transport import gather_tree_cache_rows
+
+        pages = cache.new_empty((ids.numel(), *cache.shape[1:]))
+        gather_tree_cache_rows(cache, ids.reshape(-1, 1), pages)
+    else:
+        pages = cache.index_select(0, ids)
     if pages.ndim == 4 and pages.shape[1] == heads and (pages.shape[2] == block_size):
         pages = pages.transpose(1, 2)
     assert pages.shape[1] == block_size

@@ -123,3 +123,34 @@ physical page routing, causal prefixes, observational status, and retirement.
 Actual SDK arithmetic, further budgets/selectors, fresh natural requests and
 continuous performance still require their own TP2 runs. Each changed source
 or numerical mode needs fresh calibration and independent confirmation.
+
+## Bounded physical-page copies
+
+For padded BF16 ND NPU KV pages, the common reference now gathers only the
+ordered, consumed page-table prefix with the existing strided-page copy kernel.
+This avoids a full-pool contiguous temporary inside NPU `index_select`. The
+page IDs, duplicates, valid token prefix and downstream one-query SDK arithmetic
+are preserved. Consumed page IDs must be valid physical blocks, as required by
+the caller's metadata contract. CPU, contiguous ND and BNSD caches retain the
+existing lookup path. No attention arithmetic or KV write/transfer rule changes.
+
+Each lookup still pays for its selected-page output allocation and gather launch;
+there is no persistent scratch or page-result cache. Profiling the earlier helper
+found 32 padded-cache AsStrided operations per Target window, totaling about
+143 ms in each of four observed windows. This observation motivated the copy
+change and is not a measured speedup for it. Cold compilation, copies, launch
+costs and synchronization remain part of the common reference's cost. All
+Target-only, fixed-tree and AMTB roles must use this helper revision and fresh
+calibration together; its benefit is shared common execution work.
+
+The page-copy regression passed 86 finite TP2 operator cases, including ordered
+duplicates, storage offsets, varied padded strides, BF16 payload bits, and
+contiguous/BNSD fallback. A fresh native24 service passed six complete hot
+requests (including 6145/1710) and two warm requests against the frozen same-v5
+true Target-only outputs: 1782 hot and 525 warm output IDs, all six output
+fields, terminal EOS and dual-worker retirement. Two CPU dispatch tests and the
+four existing attention tests also passed. These checks do not qualify other
+budgets, independent HELD requests or service performance for this helper.
+Use the continuous command above with the same numerical mode and shared
+helper to reproduce generation; a separate fresh Target-only run supplies the
+reference. Earlier v5 evidence belongs to its original source revision.
