@@ -3,11 +3,53 @@
 """Fixed-budget node selection frontend; general benchmark options are forwarded."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 NUMERICS = "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6"
 DEFAULT_BUDGET = 24
+
+
+def check_custom_op_package(source_root=None):
+    """Check required Ascend 910B/93 assets before importing the model runtime."""
+    root = Path(source_root) if source_root is not None else Path(__file__).resolve().parents[2]
+    vendor = root / "vllm_ascend/_cann_ops_custom/vendors/custom_transformer"
+    tbe = vendor / "op_impl/ai_core/tbe"
+    directories = [vendor / name for name in ("bin", "op_api", "op_impl", "op_proto", "scripts")]
+    files = [
+        vendor / "version.info",
+        vendor / "op_api/lib/libcust_opapi.so",
+        tbe / "config/ascend910_93/aic-ascend910_93-ops-info.json",
+        tbe / "kernel/config/ascend910_93/binary_info_config.json",
+        tbe / "kernel/config/ascend910_93/add_rms_norm_bias.json",
+    ]
+    missing = [str(path) for path in directories if not path.is_dir()]
+    missing += [str(path) for path in files if not path.is_file()]
+    if not missing:
+        config = tbe / "kernel/config/ascend910_93/add_rms_norm_bias.json"
+        try:
+            binaries = json.loads(config.read_text())["binList"]
+            if not binaries:
+                raise ValueError("empty AddRmsNormBias binary list")
+            for row in binaries:
+                metadata = tbe / "kernel" / row["binInfo"]["jsonFilePath"]
+                if not metadata.is_file():
+                    missing.append(str(metadata))
+                    continue
+                info = json.loads(metadata.read_text())
+                binary = metadata.parent / (info["binFileName"] + info["binFileSuffix"])
+                if not binary.is_file():
+                    missing.append(str(binary))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise RuntimeError(f"Invalid custom OPP metadata below {vendor}: {error}") from error
+    if missing:
+        raise RuntimeError(
+            "Incomplete custom OPP package: install the complete matching custom_transformer "
+            "vendor, including op_impl kernels and SoC configuration; copying API .so files "
+            "alone is insufficient. Missing: " + ", ".join(missing)
+        )
+    return vendor.resolve()
 
 
 def continuous_argv(argv):
@@ -79,6 +121,11 @@ def continuous_argv(argv):
 
 def main():
     argv = continuous_argv(sys.argv[1:])
+    if "--run" in argv:
+        try:
+            check_custom_op_package()
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from error
     from run_continuous import main as run_continuous_main
 
     sys.argv = [str(Path(__file__).with_name("run_continuous.py")), *argv]

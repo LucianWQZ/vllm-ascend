@@ -7,11 +7,41 @@ import io
 import runpy
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ENTRY = runpy.run_path(str(Path(__file__).resolve().parents[3] / "benchmarks/amtb/run_nodes.py"))
 
 
 class NodeFrontendTests(unittest.TestCase):
+    def test_incomplete_custom_opp_fails_before_model_import(self):
+        with (
+            mock.patch.object(Path, "is_dir", return_value=False),
+            mock.patch.object(Path, "is_file", return_value=False),
+            self.assertRaisesRegex(RuntimeError, "API .so files alone is insufficient"),
+        ):
+            ENTRY["check_custom_op_package"]("/fixture")
+
+    def test_custom_opp_checks_kernel_binary_beyond_api_library(self):
+        def metadata(path, *args, **kwargs):
+            if path.name == "add_rms_norm_bias.json":
+                return '{"binList":[{"binInfo":{"jsonFilePath":"ascend910_93/kernel.json"}}]}'
+            return '{"binFileName":"kernel","binFileSuffix":".o"}'
+
+        with (
+            mock.patch.object(Path, "is_dir", return_value=True),
+            mock.patch.object(Path, "read_text", metadata),
+            mock.patch.object(Path, "is_file", lambda path: path.suffix != ".o"),
+            self.assertRaisesRegex(RuntimeError, "kernel.o"),
+        ):
+            ENTRY["check_custom_op_package"]("/fixture")
+        with (
+            mock.patch.object(Path, "is_dir", return_value=True),
+            mock.patch.object(Path, "read_text", metadata),
+            mock.patch.object(Path, "is_file", return_value=True),
+        ):
+            vendor = ENTRY["check_custom_op_package"]("/fixture")
+            self.assertEqual(vendor, Path("/fixture/vllm_ascend/_cann_ops_custom/vendors/custom_transformer"))
+
     def test_on_binds_matching_physical_budget_and_profile(self):
         for budget in (15, 24):
             with self.subTest(budget=budget):

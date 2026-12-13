@@ -37,6 +37,16 @@ All roles share `qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6` and pay its128 MiB
 attention workspace allowance before native KV planning. Common numerical
 repair and its cost belong to every reference, not to node selection.
 
+Build or install the complete matching `custom_transformer` custom OPP vendor
+for Ascend 910B/93 before running. It must include `bin`, `op_api`, `op_impl`,
+`op_proto`, `scripts` and `version.info`, including the SoC operator metadata,
+`binary_info_config.json` and compiled kernels below `op_impl/ai_core/tbe`.
+Copying only `libcust_opapi.so` and the two extension `.so` files leaves an
+incomplete package. The frontend checks required files before model loading
+and reports missing assets; it does not install an SDK or change global OPP
+configuration. A task-local link to an already built, version-matched complete
+vendor is also valid; preserve and record that link's resolved target.
+
 ```bash
 python benchmarks/amtb/prepare_continuous.py --generate --preset smoke \
   --model "$MODEL" --draft "$DRAFT" --output nodes_data
