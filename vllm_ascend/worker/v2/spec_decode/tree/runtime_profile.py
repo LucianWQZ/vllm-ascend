@@ -220,7 +220,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
         "attention_backend": "ascend-native-fia-gdn",
         "execution_mode": (
             "eager-synchronous-isolated-complete-prefill"
-            if getattr(tree_config, "amtb_profile", None) not in (None, "fixed_nodes24_v1")
+            if getattr(tree_config, "amtb_profile", None) not in (None, "fixed_nodes24_v1", "fixed_nodes15_v1")
             else "eager-synchronous-native-prefill"
         ),
         "runtime_versions": {

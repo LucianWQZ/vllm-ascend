@@ -1,73 +1,66 @@
-# Fixed request-local selection of 24 non-root candidate nodes
+# Fixed-budget request-local node selection
 
-N24 means 24 non-root candidate nodes per request. The node frontend has one external
-AMTB switch. ON selects request-local history
-with exactly 24 non-root nodes, physical C24 and 25 state slots. It preserves
-18 native nodes and lets committed n3–5 suffix followers compete for six places;
-all ancestors count toward N24. This is fixed node selection with no online
-budget changes, adaptive controller, admission reservation or live reclaim.
-OFF uses genuine native C24 and child Top32. The internal native-selector
-control uses ON/C24 with the same child Top64 interface as history.
+N15 and N24 mean 15 and 24 valid non-root candidate nodes per request.
+`run_nodes.py --budget {15,24} --amtb ON|OFF` binds the matching physical
+capacity and numerical implementation. ON uses committed request-local history.
+N15 preserves eleven native nodes and competes for four tail places; N24
+preserves eighteen and competes for six. Required ancestors consume the same
+budget. These profiles have no adaptive budget controller, admission reservation
+or live reclaim.
 
-The supported node profile is Qwen3.5/DFlash2, TP2, BF16, eager synchronous
-execution, context2048, one to eight request slots, native allocation and mixed
-prefill. It supports only N24. Prefix caching, chunked prefill, explicit KV byte
-limits and other history budgets fail closed. General native benchmark profiles
-retain their separate capabilities.
+The supported configuration is Qwen3.5/DFlash2, TP2, BF16, greedy, eager
+synchronous execution, context2048, one to eight native request slots and mixed
+prefill. Physical C15 has16 state slots; C24 has25. Prefix caching, chunked
+prefill, explicit KV byte limits and unsupported budgets fail closed.
 
-Each build pays for H15/Pool64: 960 candidate IDs and 61,440 conditional score
-slots. History also pays for request indexing, transfers, probes, frontier work,
-packing and retirement in complete service time. The index is request/slot-
-generation local. Only committed tokens seed it, failed transfers publish no
-owner, and retirement clears the owner. A same-budget control is not a substitute
-for the real native Top32 deployment reference.
+OFF in this frontend uses the chosen physical budget with native child Top32.
+The previously delivered general customer entry defaults to OFF48/Top64; that
+is a separate comparison, not the same role as frontend OFF15 or OFF24.
+`run_nodes24.py` remains the fixed-24 compatibility entry. The default and
+examples must be selected from matching DEV before independent confirmation.
 
-The history storage is 4,194,752 bytes per rank at eight slots. Memory planning
-charges the maximum of actual storage, isolated allocated delta and isolated
-reserved delta before pool conversion. A new public run must retain its actual
-allocator receipt; a previous 20MiB reserve is not a constant or qualification.
+Each build uses H15/Pool64:960 candidate IDs and61,440 conditional score slots.
+ON uses the common Top64 interface. Its index belongs to the request and slot
+generation, uses committed tokens, and clears the owner at retirement. Indexing,
+transfers, probes, frontier work, packing, memory planning and retirement all
+remain in complete service cost. A local direct-ahead counter does not prove
+coverage outside the complete native tree or real acceptance.
 
-Generate a separate public DEV example using prepare_continuous.py, then run
-fresh engines sequentially on the same TP2 group, with unused output paths:
+At eight slots history storage is4,194,752 bytes per rank. Planning charges the
+maximum of actual storage, isolated allocated delta and isolated reserved delta
+before pool conversion. The current C24 receipt measured20 MiB per worker;
+C15 must retain its own actual receipt. The fused raw-score engineering control
+pays an additional1 MiB per worker for observed non-allocator setup cost and
+margin. It does not establish a bound on every CANN transient peak.
+
+All roles share `qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6` and pay its128 MiB
+attention workspace allowance before native KV planning. Common numerical
+repair and its cost belong to every reference, not to node selection.
 
 ```bash
 python benchmarks/amtb/prepare_continuous.py --generate --preset smoke \
-  --model "$MODEL" --draft "$DRAFT" --output nodes24_data
-python benchmarks/amtb/run_nodes24.py --run --amtb ON \
+  --model "$MODEL" --draft "$DRAFT" --output nodes_data
+python benchmarks/amtb/run_nodes.py --run --amtb ON --budget 15 \
   --model "$MODEL" --draft "$DRAFT" \
-  --requests nodes24_data/requests.json \
-  --warmup-file nodes24_data/warmup_requests.json --warmup-requests 8 \
-  --output nodes24_history --max-num-seqs 8 --concurrency 8
+  --requests nodes_data/requests.json \
+  --warmup-file nodes_data/warmup_requests.json --warmup-requests 8 \
+  --output history15 --max-num-seqs 8 --concurrency 8
 ```
 
-Use AMTB OFF in a fresh output for the true native Top32 reference. The internal
-ON option `--node-selector native` is the original matched Top64 mechanism
-control. `--node-selector conditional_execution_identity_v1` is the stronger
-fused raw-score control. The frozen conditional-temperature variant remains
-an internal DEV candidate until independently confirmed; its score correction
-and normalization work are included in service time.
-The frontend binds common `qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6`.
-All roles pay its 128 MiB per-worker attention workspace allowance before KV
-planning, in addition to each selector's actual allocation charge. The fused
-raw-score control and conditional-temperature DEV candidate each pay an
-additional 1 MiB per worker for observed non-allocator setup cost. This
-allowance does not prove every CANN transient peak is bounded. Common numerical
-repair and its cost are shared by all references and are not B contributions.
+Use a fresh output and engine for OFF at the same budget. Internal ON
+`--node-selector native` uses original Top64 selection; ON
+`--node-selector conditional_execution_identity_v1` uses fused raw-score
+execution. These controls support attribution and remain distinct from the
+actual native Top32 deployment.
 
-Retain complete input IDs, output IDs, text, EOS/finish, actual consumed N24,
-C24/state25/H15/Pool64/childTop64, native prefill/allocation, owners and retirement,
-common numerical binding, full service work and memory receipts. A local
-`direct_ahead` counter does not show acceptance outside the complete native tree.
-CPU/device qualification and independent confirmation are separate. Until an
-independent confirmation completes, any result is DEV. No general GSM speed or
-accuracy claim follows from a finite token-consistency gate.
+Retain complete input IDs, output IDs, text, EOS/finish, actual consumption,
+physical layout, owners, both-worker drain, numerical binding and memory
+receipts. Logical prefill and decode are reported separately. Extra prefill
+rows and query work stay in full cost; an unknown cause remains unknown.
+Strict fixed-budget evidence requires every actual decode consumption to use
+the declared budget. This fixed profile does not consume a fitted budget table.
 
-Small CAL is a predeclared separate CSV load-plan band in the same engine,
-with disjoint warm/CAL/DEV inputs. Retain its full service cost, actual C24
-deployment identity, source and numerical mode. The generic C48 budget
-collector is a separate entry. This fixed profile does not consume a runtime
-budget calibration table. The raw service artifact records logical prefill
-and decode separately in `target_phase_budget_histogram`; strict N24 evidence
-requires every actual positive decode consumption to be 24, with prefill
-rows accounted for independently. Independent performance confirmation uses
-fresh service units after source, data, resource and comparison roles freeze.
+CPU, TP2, model/lifecycle and independent performance qualification are separate.
+The current development results remain DEV until source, data, resource,
+comparison roles, sample count and statistics freeze before a new confirmation.
+No general GSM speed or accuracy claim follows from finite output agreement.

@@ -22,7 +22,11 @@ from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import BudgetPro
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
-from vllm_ascend.worker.v2.spec_decode.tree.node_profile import FIXED_NODE_PROFILE, resolve_node_selector
+from vllm_ascend.worker.v2.spec_decode.tree.node_profile import (
+    FIXED_NODE_PROFILE15,
+    FIXED_NODE_PROFILES,
+    resolve_node_selector,
+)
 from vllm_ascend.worker.v2.spec_decode.tree.runtime_profile import discover_deployment_identity
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 
@@ -52,13 +56,25 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         if resolve_node_selector(tree_cfg) == "history_direct_v1":
             from vllm_ascend.worker.v2.spec_decode.tree.history_selector import RequestLocalHistory
 
-            self.node_selector = RequestLocalHistory(self.max_num_reqs, device)
-        elif resolve_node_selector(tree_cfg) in ("conditional_temperature_v1", "conditional_execution_identity_v1"):
+            if tree_cfg.amtb_profile == FIXED_NODE_PROFILE15:
+                from vllm_ascend.worker.v2.spec_decode.tree.history_selector15 import RequestLocalHistory15
+
+                self.node_selector = RequestLocalHistory15(self.max_num_reqs, device)
+            else:
+                self.node_selector = RequestLocalHistory(self.max_num_reqs, device)
+        elif (
+            resolve_node_selector(tree_cfg) == "conditional_execution_identity_v1"
+            and tree_cfg.amtb_profile == FIXED_NODE_PROFILE15
+        ):
+            from vllm_ascend.worker.v2.spec_decode.tree.execution_identity15 import (
+                ConditionalExecutionIdentity15Selector,
+            )
+
+            self.node_selector = ConditionalExecutionIdentity15Selector(self.max_num_reqs, device)
+        elif resolve_node_selector(tree_cfg) == "conditional_execution_identity_v1":
             from vllm_ascend.worker.v2.spec_decode.tree.temperature_selector import ConditionalTemperatureSelector
 
-            self.node_selector = ConditionalTemperatureSelector(
-                self.max_num_reqs, device, calibrate=resolve_node_selector(tree_cfg) == "conditional_temperature_v1"
-            )
+            self.node_selector = ConditionalTemperatureSelector(self.max_num_reqs, device, calibrate=False)
         self.backend = tree_backend(getattr(tree_cfg, "backend", "megatree"))
         self.backend_capabilities = (
             self.backend.capabilities(tree_cfg.budget)
@@ -66,7 +82,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             else None
         )
         self.adaptive_budget = None
-        if tree_cfg.amtb == "ON" and tree_cfg.amtb_profile != FIXED_NODE_PROFILE:
+        if tree_cfg.amtb == "ON" and tree_cfg.amtb_profile not in FIXED_NODE_PROFILES:
             self.adaptive_budget = (
                 ContinuousTreeBudget(
                     tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs, capabilities=self.backend_capabilities

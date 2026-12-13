@@ -12,7 +12,7 @@ from vllm.v1.spec_decode.metrics import SpecDecodingStats
 from vllm_ascend.ascend_config import get_tree_spec_config
 from vllm_ascend.core.amtb_reservation import AdaptiveTreeReservation
 from vllm_ascend.core.tree_prefill import PROFILE, execute_once, require, validate_native_controls, validate_scope
-from vllm_ascend.worker.v2.spec_decode.tree.node_profile import FIXED_NODE_PROFILE, validate_fixed_node_profile
+from vllm_ascend.worker.v2.spec_decode.tree.node_profile import FIXED_NODE_PROFILES, validate_fixed_node_profile
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 
 logger = init_logger("vllm." + __name__)
@@ -55,7 +55,7 @@ class TreeScheduler(Scheduler):
         if profile is None:
             require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
             return
-        if profile == FIXED_NODE_PROFILE:
+        if profile in FIXED_NODE_PROFILES:
             validate_fixed_node_profile(config)
             # Budget selection is disabled: retain the original allocator and
             # native mixed-prefill schedule. No finite/continuous lifecycle

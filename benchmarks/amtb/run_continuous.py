@@ -427,22 +427,23 @@ def tree_configuration(args):
         amtb=args.amtb,
         amtb_profile=args.amtb_profile if args.amtb == "ON" or common_candidates else None,
     )
+    fixed_nodes = args.amtb_profile in ("fixed_nodes24_v1", "fixed_nodes15_v1")
     selector = getattr(args, "node_selector", None)
     if selector is None:
-        selector = "history_direct_v1" if args.amtb_profile == "fixed_nodes24_v1" and args.amtb == "ON" else "native"
+        selector = "history_direct_v1" if fixed_nodes and args.amtb == "ON" else "native"
     config["amtb_node_selector"] = selector
     common.require(
-        not getattr(args, "target_only", False) or (selector == "native" and args.amtb_profile != "fixed_nodes24_v1"),
+        not getattr(args, "target_only", False) or (selector == "native" and not fixed_nodes),
         "Node selection requires a tree target, not target-only",
     )
-    if selector in ("conditional_temperature_v1", "conditional_execution_identity_v1"):
+    if selector in ("conditional_execution_identity_v1"):
         common.require(
-            args.amtb == "ON" and args.amtb_profile == "fixed_nodes24_v1",
-            "Conditional temperature v1 requires fixed N24/C24",
+            args.amtb == "ON" and fixed_nodes,
+            "Conditional node execution requires a matching fixed N15/C15 or N24/C24 profile",
         )
-    if selector == "history_direct_v1" and args.amtb_profile != "fixed_nodes24_v1":
-        common.require(False, "History selection requires the fixed-node C24/N24 profile")
-    if args.amtb_profile == "fixed_nodes24_v1":
+    if selector == "history_direct_v1" and not fixed_nodes:
+        common.require(False, "History selection requires a matching fixed-node C15/N15 or C24/N24 profile")
+    if fixed_nodes:
         profile_path = Path(__file__).resolve().parents[2] / "vllm_ascend/worker/v2/spec_decode/tree/node_profile.py"
         spec = importlib.util.spec_from_file_location("_amtb_fixed_nodes_profile", profile_path)
         module = importlib.util.module_from_spec(spec)
@@ -694,8 +695,8 @@ def main(argv=None):
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
     parser.add_argument(
         "--node-selector",
-        choices=("native", "history_direct_v1", "conditional_temperature_v1", "conditional_execution_identity_v1"),
-        help="Internal node ablation; fixed_nodes24_v1 ON defaults to history",
+        choices=("native", "history_direct_v1", "conditional_execution_identity_v1"),
+        help="Internal node ablation; fixed_nodes15_v1 or fixed_nodes24_v1 ON defaults to history",
     )
     parser.add_argument(
         "--fixed-budget", type=int, choices=(15, 24, 32, 48), help="Internal continuous-controller ablation"

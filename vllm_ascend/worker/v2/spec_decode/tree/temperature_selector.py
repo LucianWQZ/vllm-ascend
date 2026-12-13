@@ -7,17 +7,19 @@ service wall time. The builder consumes this proposal's original Top64 rows.
 
 
 class ConditionalTemperatureSelector:
-    name = "conditional_temperature_v1"
+    name = "conditional_execution_identity_v1"
     supported_budgets = (24,)
     planner_reserve_bytes = 1024 * 1024
 
-    def __init__(self, max_requests, device, *, calibrate=True):
+    def __init__(self, max_requests, device, *, calibrate=False):
         if type(max_requests) is not int or not 1 <= max_requests <= 8:
             raise ValueError("Conditional temperature supports one to eight native slots")
         if type(calibrate) is not bool:
             raise ValueError("Calibrate is a compile-time engineering-control boolean")
-        self.calibrate = calibrate
-        self.name = "conditional_temperature_v1" if calibrate else "conditional_execution_identity_v1"
+        if calibrate:
+            raise ValueError("The public selector supports only raw-score execution")
+        self.calibrate = False
+        self.name = "conditional_execution_identity_v1"
         self.max_requests = max_requests
         self.owners, self.by_slot, self.generations = {}, {}, {}
         self.admissions = self.retirements = 0
@@ -68,11 +70,10 @@ class ConditionalTemperatureSelector:
         if context is not self._context:
             raise RuntimeError("Conditional-temperature build lacks its proposal context")
         from vllm_ascend.ops.triton.spec_decode.tree.conditional_temperature import (  # noqa: I001
-            build_temperature_frontier,
             build_lean_execution_identity,
         )
 
-        build = build_temperature_frontier if self.calibrate else build_lean_execution_identity
+        build = build_lean_execution_identity
         result = build(candidate_ids.contiguous(), values, slots, output)
         self.note_selection(self.name, 24, candidate_ids.shape[0])
         return result
@@ -86,7 +87,7 @@ class ConditionalTemperatureSelector:
             selector=self.name,
             supported_budgets=list(self.supported_budgets),
             calibrate=self.calibrate,
-            frozen_beta=0.642003059387207 if self.calibrate else 1.0,
+            frozen_beta=1.0,
             index_bytes=0,
             persistent_storage_bytes=0,
             memory_accounting=dict(self.memory_accounting),

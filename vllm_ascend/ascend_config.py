@@ -408,14 +408,12 @@ class TreeSpecConfig:
     candidate_size: Literal[64] = 64
     backend: Literal["megatree", "fixed_binary_bfs"] = "megatree"
     amtb: Literal["OFF", "ON"] = "OFF"
-    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2", "fixed_nodes24_v1"] | None = None
+    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2", "fixed_nodes24_v1", "fixed_nodes15_v1"] | None = None
     amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
     amtb_max_budget: Literal[15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
     amtb_live_reclaim: bool = Field(default=False, strict=True)
-    amtb_node_selector: (
-        Literal["native", "history_direct_v1", "conditional_temperature_v1", "conditional_execution_identity_v1"] | None
-    ) = None
+    amtb_node_selector: Literal["native", "history_direct_v1", "conditional_execution_identity_v1"] | None = None
     # A profile is specific to its measured data contract. This identity is
     # not a claim that natural-task numerical correctness has been qualified.
     amtb_workload_scope: Literal[
@@ -430,17 +428,17 @@ class TreeSpecConfig:
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
         from vllm_ascend.worker.v2.spec_decode.tree.node_profile import (
-            FIXED_NODE_PROFILE,
+            FIXED_NODE_PROFILES,
             resolve_node_selector,
             validate_fixed_node_profile,
         )
 
-        node_only = self.amtb_profile == FIXED_NODE_PROFILE
+        node_only = self.amtb_profile in FIXED_NODE_PROFILES
         node_selector = resolve_node_selector(self)
         if node_only:
             validate_fixed_node_profile(self)
         if not node_only and node_selector != "native":
-            raise ValueError("History node selection requires fixed_nodes24_v1 with C24/N24")
+            raise ValueError("History node selection requires a matching fixed_nodes15_v1 or fixed_nodes24_v1 profile")
         if node_selector != "native" and vllm_config.cache_config.kv_cache_memory_bytes is not None:
             raise ValueError(
                 "History node selection currently requires memory-utilization planning, not explicit KV bytes"

@@ -19,7 +19,7 @@ def continuous_argv(argv):
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
     parser.add_argument(
         "--node-selector",
-        choices=("native", "history_direct_v1", "conditional_temperature_v1", "conditional_execution_identity_v1"),
+        choices=("native", "history_direct_v1", "conditional_execution_identity_v1"),
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--context", type=int, choices=(2048,), default=2048)
