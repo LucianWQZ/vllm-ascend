@@ -154,3 +154,58 @@ budgets, independent HELD requests or service performance for this helper.
 Use the continuous command above with the same numerical mode and shared
 helper to reproduce generation; a separate fresh Target-only run supplies the
 reference. Earlier v5 evidence belongs to its original source revision.
+
+## Batched one-query attention candidate
+
+The separate optional mode
+`qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6` retains v5's projection,
+normalization, visibility and state rules. It batches up to 16 semantic
+queries from one request into the same fixed physical BSND shape. Each
+physical lane still has query length one. Its ordered visible keys are
+gathered into a physical KV length rounded to a multiple of 128. That
+length depends only on the query's own visible prefix, including its tree
+ancestors; another request or a wider tree cannot select its KV bucket.
+The supported bound is 2097 valid KV rows and a 2176-row physical bucket,
+covering the existing 2048-token context and temporary 48-node tree.
+
+Unused lanes contain a zero query and a legal one-key prefix. Only real
+lanes are scattered into verifier rows. `actual_seq_lengths_kv` limits
+each lane to its valid ordered keys; padded keys are never visible.
+Causal prefill batches are streamed so that the host does not retain all
+quadratic prefix lists. There is no persistent attention-plan or output
+cache. Page lookup, outer cache writes, state commit and transfer fences
+remain in their existing owners. Every gather, allocation, SDK call and
+scatter remains inside the service wall.
+
+The common worker conservatively subtracts an additional 128 MiB per worker
+from the actual available KV-memory budget before cache planning for this
+mode. Target-only and every fixed or dynamic tree role pay the same amount.
+This is available workspace, not an unused persistent tensor allocation.
+It may overlap memory already observed by startup profiling; that deliberate
+extra conservatism is retained. Additional selector memory remains a separate
+cost. The total configured memory fraction remains 0.85 in the reproducer.
+`common_numerics_status` reports the actual shared workspace deduction.
+
+To reproduce, use the commands above with
+`--target-numerics qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6` and a fresh
+output directory. The pinned companion for the finite validation is vLLM
+`84a26fbf650a85227320158d42d4c376ebeb560a`; the model, draft and official
+GSM inputs are supplied by the operator. The original v4/v5 modes and
+the default `native` path remain available.
+
+Finite Ascend checks covered both actual TP operands, 66 cases and 666
+position/shape comparisons, including local M=16/25/33/49, request counts
+1/2/8 and KV bucket boundaries through 2097. All observed BF16 attention
+words matched v5. The production minimal regression then passed rows
+1710/6145 across native32, native48 and a fresh Target-only reference:
+204 and 364 complete output IDs, with every output field and both-worker
+retirement matching. That limited old/new output bridge is not permission
+to reuse an old calibration profile or a performance percentage.
+
+These functional checks do not establish a service speedup. Batching was
+slower on the long-KV single-group primitive test. Fresh continuous natural
+qualification, full service measurements and fixed-budget comparisons are
+reported separately when available. CPU tests exercise actual packing,
+mixed tree/prefill visibility, request isolation, dummy exclusion, bounded
+prefix streaming and memory deduction with an SDK spy; they do not run
+Ascend arithmetic.
