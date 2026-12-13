@@ -211,6 +211,7 @@ class _AscendVLPreprocessMixin:
         if numerics in (
             "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
             "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+            "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
         ):
             # Mark only this Target language model, excluding vision and drafter.
             sites = [
@@ -233,14 +234,19 @@ class _AscendVLPreprocessMixin:
         if numerics in (
             "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
             "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+            "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
         ):
             from vllm_ascend.attention.attention_v1 import AscendAttentionBackendImpl
             from vllm_ascend.ops.stable_linear import enable_target_reference_matrix_methods
 
             enable_target_reference_matrix_methods(
                 self.language_model,
-                decoder_row_tile=64 if numerics == "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5" else 16,
-                head_row_tile=64 if numerics == "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5" else 16,
+                decoder_row_tile=64
+                if numerics in ("qwen3_5_fixed64_ba16_norm16_qs1_ref_v5", "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6")
+                else 16,
+                head_row_tile=64
+                if numerics in ("qwen3_5_fixed64_ba16_norm16_qs1_ref_v5", "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6")
+                else 16,
             )
             attention_sites = [
                 self.language_model.model.get_submodule(f"layers.{index}.self_attn.attn").impl

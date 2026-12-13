@@ -376,6 +376,7 @@ def common_numerics_status(worker) -> dict:
         actual_budget=None if speculator is None else speculator.budget,
         physical_capacity=None if speculator is None else speculator.tree.tokens.shape[1],
         loaded_sources=dict(core=vllm.__file__, ascend=vllm_ascend.__file__),
+        common_attention_workspace_reserve_bytes=getattr(worker, "common_attention_workspace_reserve_bytes", 0),
         status_installs_numerics=False,
     )
 

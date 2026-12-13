@@ -665,6 +665,16 @@ class NPUWorker(WorkerBase):
         available_device_memory_bytes: int,
     ) -> int:
         GiB = lambda b: b / GiB_bytes
+        self.common_attention_workspace_reserve_bytes = 0
+        if get_ascend_config().target_numerics == "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6":
+            self.common_attention_workspace_reserve_bytes = 128 * 1024 * 1024
+            available_device_memory_bytes -= self.common_attention_workspace_reserve_bytes
+            if available_device_memory_bytes <= 0:
+                raise ValueError("Insufficient memory after paid B16 attention workspace reserve")
+            logger.info(
+                "Common B16 attention workspace reserve: %d bytes per worker",
+                self.common_attention_workspace_reserve_bytes,
+            )
         sparse_kv_offload_config = get_ascend_config().sparse_kv_offload_config
         if not sparse_kv_offload_config.enabled:
             return int(available_device_memory_bytes)
