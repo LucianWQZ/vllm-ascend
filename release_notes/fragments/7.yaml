@@ -1,0 +1,8 @@
+pr: 7
+entries:
+  - category: config
+    text: >-
+      Added an opt-in batched one-query numerical reference for the Qwen3.8-27B
+      checkpoint through the Qwen3.5 implementation in BF16 TP2 eager mode.
+      It preserves ordered visible keys and charges a common 128 MiB workspace
+      budget per worker.
