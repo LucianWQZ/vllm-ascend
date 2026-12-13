@@ -235,10 +235,47 @@ def canonical_valid_prefix_attention(self, query, key, value, kv_cache, attn_met
     if tree:
         assert 0 <= num_tree_requests <= mask.shape[0]
         cpu_mask = metadata_tree_mask_cpu(attn_metadata, mask)
+    handled_requests = set()
+    # Only complete short requests whose own KV rows occupy one bucket pool.
+    # Wide/bucket-crossing requests retain the original implementation.
+    if tree and table is not None and num_tree_requests >= 2:
+        starts = [0] + ends[:-1]
+        if sum(1 < int(ends[r]) - int(starts[r]) < 16 for r in range(min(num_tree_requests, len(ends)))) >= 2:
+            import sys
+
+            from vllm_ascend.ops.stable_attention_cross_request import try_short_tree_requests
+
+            handled_requests, cross_stats = try_short_tree_requests(
+                self,
+                query,
+                output,
+                key,
+                value,
+                table,
+                block_size,
+                kv_lengths,
+                ends,
+                num_tree_requests,
+                mask,
+                cpu_mask,
+                attn_metadata,
+                sys.modules[__name__],
+            )
+            if cross_stats:
+                counts = getattr(self, "_amtb_cross_request_counts", None)
+                if counts is None:
+                    counts = {"groups": 0, "sdk_calls": 0, "real_rows": 0, "dense_request_loads": 0}
+                    self._amtb_cross_request_counts = counts
+                for stats in cross_stats:
+                    for name in counts:
+                        counts[name] += stats[name]
     begin = 0
     for request, (end, kv_length) in enumerate(zip(ends, kv_lengths)):
         end, kv_length = (int(end), int(kv_length))
         width = end - begin
+        if request in handled_requests:
+            begin = end
+            continue
         if not width:
             continue
         if table is None:

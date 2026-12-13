@@ -178,6 +178,8 @@ def _prepare_deployment_observability(worker, counts) -> None:
 
 def tree_speculation_status(worker, *, synchronize: bool = False, deployment_identity: bool = False) -> dict:
     """Called by name on each TP worker; never substitute a client-side drain."""
+    from vllm_ascend.ops.stable_attention_cross_request import model_counts
+
     runner = worker.model_runner
     spec = getattr(runner, "speculator", None)
     shape = getattr(runner, "tree_shape", None)
@@ -256,6 +258,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
         native_idle_after_synchronize=not any(after.values()),
         counts=after,
         counters=None if counters is None else counters.snapshot(),
+        shared_cross_request_tail_counts=model_counts(runner.model),
         proposal_r_budget_histogram={} if controller is None else dict(controller.histogram),
         prefill_proposal_r_budget_histogram={} if controller is None else dict(controller.prefill_histogram),
         decode_proposal_r_budget_histogram={} if controller is None else dict(controller.decode_histogram),

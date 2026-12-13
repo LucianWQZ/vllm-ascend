@@ -6,10 +6,17 @@
 import argparse
 import json
 import queue
+import sys
 import time
 from pathlib import Path
 
-import run_columnmap as common
+# Establish canonical OPP before any third-party runtime import.
+if "--run" in sys.argv[1:]:
+    from custom_op_runtime import prepare_custom_op_environment
+
+    prepare_custom_op_environment()
+
+import run_columnmap as common  # noqa: E402
 
 
 def load_requests(path):
