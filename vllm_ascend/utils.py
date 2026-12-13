@@ -450,7 +450,9 @@ def _prepend_env_path(env_name: str, path: str) -> None:
 
 
 def bootstrap_custom_op_env(*, include_vendor_lib: bool = False) -> None:
-    vendor_path = os.path.join(_CUSTOM_OP_BASE_DIR, "_cann_ops_custom", "vendors", _CUSTOM_OP_VENDOR_DIR)
+    vendor_path = os.path.realpath(
+        os.path.join(_CUSTOM_OP_BASE_DIR, "_cann_ops_custom", "vendors", _CUSTOM_OP_VENDOR_DIR)
+    )
     if not os.path.exists(vendor_path):
         return
     _prepend_env_path("ASCEND_CUSTOM_OPP_PATH", vendor_path)
