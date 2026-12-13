@@ -408,9 +408,9 @@ class TreeSpecConfig:
     candidate_size: Literal[64] = 64
     backend: Literal["megatree", "fixed_binary_bfs"] = "megatree"
     amtb: Literal["OFF", "ON"] = "OFF"
-    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
-    amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
-    amtb_max_budget: Literal[15, 24, 32, 48] | None = None
+    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2", "continuous_c15_7_15_top32_v1"] | None = None
+    amtb_fixed_budget: Literal[7, 15, 24, 32, 48] | None = None
+    amtb_max_budget: Literal[7, 15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
     amtb_live_reclaim: bool = Field(default=False, strict=True)
     # A profile is specific to its measured data contract. This identity is
@@ -426,6 +426,19 @@ class TreeSpecConfig:
     ] = "csv-columnmap-v1"
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
+        small = self.amtb_profile == "continuous_c15_7_15_top32_v1"
+        if small and (
+            self.amtb != "ON"
+            or self.backend != "megatree"
+            or self.budget != 15
+            or self.amtb_live_reclaim
+            or self.amtb_fixed_budget not in (None, 7, 15)
+            or self.amtb_max_budget not in (None, 7, 15)
+        ):
+            raise ValueError("Small profile requires ON MegaTree C15, legal7/15 and no live reclaim")
+        if not small and 7 in (self.amtb_fixed_budget, self.amtb_max_budget):
+            raise ValueError("N7 control actions require the explicit small C15 profile")
+        continuous_profiles = ("continuous_v2", "continuous_c15_7_15_top32_v1")
         if getattr(self, "backend", "megatree") != "megatree":
             from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import tree_backend
 
@@ -464,13 +477,13 @@ class TreeSpecConfig:
             raise ValueError("AMTB ON requires an explicit supported profile")
         if (
             self.amtb == "ON"
-            and self.amtb_profile == "continuous_v2"
+            and self.amtb_profile in continuous_profiles
             and self.amtb_calibration_profile is None
             and self.amtb_fixed_budget is None
         ):
             raise ValueError("Continuous AMTB requires a calibrated profile or an explicit fixed diagnostic action")
         if self.amtb_calibration_profile is not None:
-            if self.amtb != "ON" or self.amtb_profile != "continuous_v2" or self.amtb_fixed_budget is not None:
+            if self.amtb != "ON" or self.amtb_profile not in continuous_profiles or self.amtb_fixed_budget is not None:
                 raise ValueError("A calibration profile requires continuous AMTB ON without a fixed action")
         if getattr(self, "amtb_live_reclaim", False) and (
             self.amtb != "ON"
@@ -480,17 +493,17 @@ class TreeSpecConfig:
             or getattr(parallel, "enable_fault_tolerance", False)
         ):
             raise ValueError("Live reclaim requires continuous MegaTree ON, C48, and failed-instance exit")
-        if self.amtb_max_budget is not None and self.amtb_profile != "continuous_v2":
+        if self.amtb_max_budget is not None and self.amtb_profile not in continuous_profiles:
             raise ValueError("An AMTB hard budget limit is restricted to the continuous profile")
         if self.amtb_max_budget is not None and self.amtb_max_budget > self.budget:
             raise ValueError("The AMTB hard budget limit exceeds physical tree capacity")
-        if self.amtb_fixed_budget is not None and self.amtb_profile != "continuous_v2":
+        if self.amtb_fixed_budget is not None and self.amtb_profile not in continuous_profiles:
             raise ValueError("An AMTB fixed action is restricted to the continuous profile")
         if self.amtb_profile is not None:
             scheduler = vllm_config.scheduler_config
             cache = vllm_config.cache_config
-            if self.budget not in (15, 24, 32, 48) or (self.amtb == "ON" and self.budget != 48):
-                raise ValueError("The finite8 profile requires native C15/C24/C32/C48, or ON with C48")
+            if self.budget not in (15, 24, 32, 48) or (self.amtb == "ON" and self.budget != (15 if small else 48)):
+                raise ValueError("Tree lifecycle requires native C15/C24/C32/C48 or its matching ON physical capacity")
             if (
                 parallel.tensor_parallel_size != 2
                 or parallel.data_parallel_size != 1

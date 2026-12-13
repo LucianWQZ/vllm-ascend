@@ -431,8 +431,12 @@ class TestRuntimeProfileIdentity(unittest.TestCase):
         fake_config = ModuleType("vllm_ascend.ascend_config")
         tree_config = SimpleNamespace(amtb_max_budget=48, budget=48)
         fake_config.get_tree_spec_config = lambda config: tree_config
+        fake_config.get_ascend_config = lambda: SimpleNamespace(target_numerics="native")
         model = lambda name: SimpleNamespace(
-            model=name, revision=None, hf_config=SimpleNamespace(to_dict=lambda: {"architecture": "qwen"})
+            model=name,
+            revision=None,
+            multimodal_config=None,
+            hf_config=SimpleNamespace(to_dict=lambda: {"architecture": "qwen"}),
         )
         config = SimpleNamespace(
             model_config=model("target"),

@@ -17,6 +17,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 SCHEMA_VERSION = 1
+ONLINE_SCHEMA_VERSION = 2
+SMALL_C15_PROFILE = "continuous_c15_7_15_top32_v1"
+SMALL_C15_BACKEND = "dflash2-megatree-top32-c15-7-15-v1"
 IDENTITY_FIELDS = frozenset(
     (
         "target",
@@ -95,14 +98,14 @@ class BackendCapabilities:
         return BudgetPlan(budget, budget, self.storage_capacity, self.horizon)
 
 
-def megatree_capabilities(storage_capacity: int) -> BackendCapabilities:
+def megatree_capabilities(storage_capacity: int, *, lifecycle_profile: str | None = None) -> BackendCapabilities:
     """Mirror the actual adaptive_tree input guard, not device qualification.
 
     The continuous C48 adapter explicitly permits N24. C32 retains its separate
     15/32 layout, while native C24 only permits its fixed N24 path.
     A new backend must provide its own capabilities and device evidence.
     """
-    return tree_backend().capabilities(storage_capacity)
+    return tree_backend().capabilities(storage_capacity, lifecycle_profile=lifecycle_profile)
 
 
 @dataclass(frozen=True)
@@ -116,13 +119,21 @@ class TreeBackend:
     builder_source: str = ""
     builder_class: str = ""
 
-    def capabilities(self, storage_capacity: int) -> BackendCapabilities:
+    def capabilities(self, storage_capacity: int, *, lifecycle_profile: str | None = None) -> BackendCapabilities:
+        if lifecycle_profile == SMALL_C15_PROFILE:
+            if self.name != "megatree" or type(storage_capacity) is not int or storage_capacity != 15:
+                raise ValueError("The explicit small continuous profile requires MegaTree C15")
+            return BackendCapabilities(SMALL_C15_BACKEND, (7, 15), 15, 15, 64, 32, 8)
+        if self.name == "megatree" and type(storage_capacity) is int and storage_capacity == 7:
+            if lifecycle_profile is not None:
+                raise ValueError("Native C7 requires no adaptive lifecycle profile")
+            return BackendCapabilities("dflash2-megatree-native-c7-top32-v1", (7,), 7, 15, 64, 32, 8)
         for capacity, budgets in self.storage_budgets:
             if type(storage_capacity) is int and storage_capacity == capacity:
                 return BackendCapabilities(self.capability_name, budgets, capacity, 15, 64, 64, 8)
         raise ValueError(f"Unsupported {self.name} storage capacity")
 
-    def validate_builder(self, builder, capabilities) -> None:
+    def validate_builder(self, builder, capabilities, *, lifecycle_profile: str | None = None) -> None:
         actual = type(builder)
         source = Path(actual.build.__code__.co_filename).resolve()
         expected = Path(__file__).resolve().with_name(self.builder_source)
@@ -130,8 +141,14 @@ class TreeBackend:
             raise ValueError("Tree backend builder class/source mismatch before ready")
         if getattr(builder, "capabilities", None) != capabilities:
             raise ValueError("Tree backend builder capability mismatch before ready")
-        if capabilities is not None and capabilities != self.capabilities(capabilities.storage_capacity):
+        if capabilities is not None and capabilities != self.capabilities(
+            capabilities.storage_capacity, lifecycle_profile=lifecycle_profile
+        ):
             raise ValueError("Tree backend capabilities belong to another backend")
+        if lifecycle_profile == SMALL_C15_PROFILE and (
+            getattr(builder, "common_child_topk", None) != 32 or builder.common_top64
+        ):
+            raise ValueError("Small C15 requires its actual common Top32 builder before ready")
         if self.experimental and capabilities is None:
             raise ValueError("Experimental backend requires explicit capabilities")
 
@@ -163,9 +180,15 @@ class TreeBackend:
             ):
                 raise ValueError("Actual native MegaTree selector/layout differs from the supported fixed path")
             return
+        if row.get("profile") == SMALL_C15_PROFILE and (
+            row.get("child_topk") != 32
+            or row.get("builder_common_child_topk") != 32
+            or row.get("builder_common_top64") is not False
+        ):
+            raise ValueError("Small C15 requires its actual common Top32 builder")
         actual_caps = dict(row.get("backend_capabilities") or {})
         actual_caps["budgets"] = tuple(actual_caps.get("budgets", ()))
-        if actual_caps != asdict(self.capabilities(row["physical_capacity"])):
+        if actual_caps != asdict(self.capabilities(row["physical_capacity"], lifecycle_profile=row.get("profile"))):
             raise ValueError("Actual builder capabilities differ from the selected backend")
 
 
@@ -246,6 +269,19 @@ def _resource_limits(identity: Mapping) -> ResourceLimits:
 
 
 @dataclass(frozen=True)
+class OnlineBudgetPolicy:
+    """Explicit calibrated anchor and optional isolated-load promotion.
+
+    Budget equality defines a fixed preference with the same host decision
+    path. No workload-specific budget or observation count is a default.
+    """
+
+    anchor_budget: int
+    upshift_budget: int
+    minimum_observations: int
+
+
+@dataclass(frozen=True)
 class BudgetProfile:
     capabilities: BackendCapabilities
     identity_json: str
@@ -254,6 +290,7 @@ class BudgetProfile:
     rules: tuple[BudgetRule, ...]
     measured_budgets: tuple[int, ...]
     selection_basis: str
+    online_policy: OnlineBudgetPolicy | None = None
 
     def choose(
         self,
@@ -262,9 +299,12 @@ class BudgetProfile:
         max_context: int | None = None,
         feasible_budgets: Iterable[int] | None = None,
         waiting_prefills: int = 0,
+        admission_pressure: bool | None = None,
     ) -> int | None:
         """Choose one proposal-wide N, preserving the budget-only API."""
-        return self._choose_with_preference(rows, has_prefill, max_context, feasible_budgets, waiting_prefills)[0]
+        return self._choose_with_preference(
+            rows, has_prefill, max_context, feasible_budgets, waiting_prefills, admission_pressure
+        )[0]
 
     def _choose_with_preference(
         self,
@@ -273,6 +313,7 @@ class BudgetProfile:
         max_context: int | None = None,
         feasible_budgets: Iterable[int] | None = None,
         waiting_prefills: int = 0,
+        admission_pressure: bool | None = None,
     ) -> tuple[int | None, int]:
         """Return effective N and its preference from one host lookup.
 
@@ -293,8 +334,16 @@ class BudgetProfile:
             raise ValueError("Proposal exceeds the calibrated deployment's context limit")
         if type(waiting_prefills) is not int or waiting_prefills < 0:
             raise ValueError("waiting_prefills must be a host nonnegative integer")
+        if admission_pressure is not None and type(admission_pressure) is not bool:
+            raise ValueError("Admission pressure must be a host boolean or unknown")
+        if admission_pressure is True and waiting_prefills == 0:
+            raise ValueError("Admission pressure requires a currently waiting prefill")
         preferred = self.fallback_budget
-        if rows and has_prefill is False and max_context is not None:
+        if self.online_policy is not None:
+            # A stateless lookup cannot authorize generation-bound growth.
+            if rows and has_prefill is False:
+                preferred = self.online_policy.anchor_budget
+        elif rows and has_prefill is False and max_context is not None:
             for rule in self.rules:
                 if rule.band.matches(rows, max_context, waiting_prefills):
                     preferred = rule.budget
@@ -310,8 +359,8 @@ class BudgetProfile:
         return (max(lower) if lower else None), preferred
 
     def to_dict(self) -> dict:
-        return {
-            "schema_version": SCHEMA_VERSION,
+        result = {
+            "schema_version": SCHEMA_VERSION if self.online_policy is None else ONLINE_SCHEMA_VERSION,
             "identity": json.loads(self.identity_json),
             "capabilities": asdict(self.capabilities),
             "fallback_budget": self.fallback_budget,
@@ -319,6 +368,9 @@ class BudgetProfile:
             "measured_budgets": list(self.measured_budgets),
             "selection_basis": self.selection_basis,
         }
+        if self.online_policy is not None:
+            result["online_policy"] = asdict(self.online_policy)
+        return result
 
     @classmethod
     def load(cls, path: str | Path, identity: Mapping, capabilities: BackendCapabilities) -> "BudgetProfile":
@@ -339,8 +391,13 @@ class BudgetProfile:
         }
         if not isinstance(data, dict) or not required <= set(data):
             raise ValueError("Incomplete calibration profile")
-        if type(data["schema_version"]) is not int or data["schema_version"] != SCHEMA_VERSION:
+        version = data["schema_version"]
+        if type(version) is not int or version not in (SCHEMA_VERSION, ONLINE_SCHEMA_VERSION):
             raise ValueError("Unsupported calibration profile version")
+        if (version == ONLINE_SCHEMA_VERSION) != (data.get("online_policy") is not None):
+            raise ValueError("Online budget policy requires explicit schema version 2")
+        if data.get("waiting_decode_budget") is not None:
+            raise ValueError("Unsupported waiting-decode policy in this public profile")
         if _identity_json(data["identity"]) != _identity_json(identity):
             raise ValueError("Calibration profile identity mismatch; recalibrate or keep native OFF")
         try:
@@ -357,6 +414,7 @@ class BudgetProfile:
                 rules,
                 tuple(data["measured_budgets"]),
                 data["selection_basis"],
+                None if version == SCHEMA_VERSION else OnlineBudgetPolicy(**data["online_policy"]),
             )
         except (KeyError, TypeError) as error:
             raise ValueError("Malformed calibration profile") from error
@@ -402,6 +460,15 @@ def _validate_profile(profile: BudgetProfile) -> None:
     hard_limit = identity["resource_limits"]["max_tree_budget"]
     if identity["resource_limits"].get("live_reclaim_enabled", False) and profile.fallback_budget != 15:
         raise ValueError("Live reclaim requires the measured N15 safe fallback")
+    if caps.backend == SMALL_C15_BACKEND:
+        if profile.fallback_budget != 7 or identity["resource_limits"].get("live_reclaim_enabled", False):
+            raise ValueError("Small C15 requires fallback7 and no live reclaim")
+        if profile.online_policy is not None and (
+            profile.online_policy.anchor_budget,
+            profile.online_policy.upshift_budget,
+            profile.online_policy.minimum_observations,
+        ) != (7, 15, 2):
+            raise ValueError("Small C15 v1 permits only the explicit safe R1 7-to-15 policy")
     if profile.limits != _resource_limits(identity):
         raise ValueError("Cached limits differ from the deployment identity")
     if profile.selection_basis not in ("complete-service-calibration", "cost-only-conservative"):
@@ -416,6 +483,24 @@ def _validate_profile(profile: BudgetProfile) -> None:
         rule.budget not in profile.measured_budgets for rule in profile.rules
     ):
         raise ValueError("Fallback and rules need calibration evidence")
+    policy = profile.online_policy
+    if policy is not None:
+        if caps.backend != SMALL_C15_BACKEND:
+            raise ValueError("Online schema2 is restricted to the explicit small C15 backend")
+        if not isinstance(policy, OnlineBudgetPolicy):
+            raise ValueError("Online budget policy must use its explicit fields")
+        for name in ("anchor_budget", "upshift_budget", "minimum_observations"):
+            _positive_int(getattr(policy, name), name)
+        if policy.minimum_observations > 64:
+            raise ValueError("Online observation count must be in 1..64")
+        if (
+            policy.anchor_budget > policy.upshift_budget
+            or not {policy.anchor_budget, policy.upshift_budget} <= set(profile.measured_budgets)
+            or policy.upshift_budget > hard_limit
+        ):
+            raise ValueError("Online anchor and upshift need legal measured budget evidence")
+        if profile.selection_basis != "complete-service-calibration":
+            raise ValueError("Online budget policy requires complete-service calibration")
     validate_load_bands(
         (rule.band for rule in profile.rules),
         min(caps.max_requests, profile.limits.max_num_seqs),

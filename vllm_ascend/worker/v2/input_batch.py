@@ -104,6 +104,8 @@ class AscendInputBatch(InputBatch):
     is_dummy: bool = False
     # End-of-schedule host snapshot; absent metadata remains unknown.
     amtb_waiting_prefills: int | None = None
+    # End-of-schedule unresolved admission denial; None means unknown.
+    amtb_admission_pressure: bool | None = None
     # Set when the host mirror of device sequence lengths is exact.
     seq_lens_host_exact: bool = False
 

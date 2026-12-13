@@ -14,7 +14,8 @@ from vllm_ascend.worker.v2.spec_decode.dflash.speculator import (
     AscendDFlashSpeculator,
 )
 from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import (
-    CONTINUOUS_PROFILE,
+    CONTINUOUS_C15_PROFILE,
+    CONTINUOUS_PROFILES,
     AdaptiveTreeBudget,
     ContinuousTreeBudget,
 )
@@ -48,17 +49,22 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         self.tree_config = tree_cfg
         self.backend = tree_backend(getattr(tree_cfg, "backend", "megatree"))
         self.backend_capabilities = (
-            self.backend.capabilities(tree_cfg.budget)
+            self.backend.capabilities(tree_cfg.budget, lifecycle_profile=tree_cfg.amtb_profile)
             if tree_cfg.amtb_profile is not None or self.backend.experimental
             else None
         )
         self.adaptive_budget = None
+        initial_budget = 7 if tree_cfg.amtb_profile == CONTINUOUS_C15_PROFILE else 15
         if tree_cfg.amtb == "ON":
             self.adaptive_budget = (
                 ContinuousTreeBudget(
-                    tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs, capabilities=self.backend_capabilities
+                    (tree_cfg.amtb_fixed_budget or initial_budget),
+                    self.max_num_reqs,
+                    capabilities=self.backend_capabilities,
+                    lifecycle_profile=tree_cfg.amtb_profile,
+                    initial_budget=initial_budget,
                 )
-                if tree_cfg.amtb_profile == CONTINUOUS_PROFILE
+                if tree_cfg.amtb_profile in CONTINUOUS_PROFILES
                 else AdaptiveTreeBudget(tree_cfg.amtb_profile)
             )
         self.tree_draft_tokens_handler = None
@@ -159,11 +165,15 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         else:
             self.tree_builder = DFlash2MegaTreeBuilder(
                 self.model,
-                common_top64=self.tree_config.amtb_profile is not None,
+                common_top64=self.tree_config.amtb_profile is not None
+                and self.tree_config.amtb_profile != CONTINUOUS_C15_PROFILE,
+                common_child_topk=32 if self.tree_config.amtb_profile == CONTINUOUS_C15_PROFILE else None,
                 adaptive_budget=self.adaptive_budget,
                 capabilities=self.backend_capabilities,
             )
-        self.backend.validate_builder(self.tree_builder, self.backend_capabilities)
+        self.backend.validate_builder(
+            self.tree_builder, self.backend_capabilities, lifecycle_profile=self.tree_config.amtb_profile
+        )
 
     def set_attn(
         self,
@@ -181,7 +191,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             target_attn_groups,
         )
         self.supports_decode_metadata_update = False
-        if self.tree_config.amtb_profile == CONTINUOUS_PROFILE:
+        if self.tree_config.amtb_profile in CONTINUOUS_PROFILES:
             if isinstance(self.adaptive_budget, ContinuousTreeBudget):
                 self.adaptive_budget.configure_capacity(kv_cache_config.num_blocks)
                 self.adaptive_budget.hard_budget_limit = self.tree_config.amtb_max_budget or self.budget

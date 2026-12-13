@@ -18,6 +18,8 @@ WIDE_BUDGET = 32
 MAX_WIDE_OWNERS = 4
 STORAGE_CAPACITY = 48
 CONTINUOUS_PROFILE = "continuous_v2"
+CONTINUOUS_C15_PROFILE = "continuous_c15_7_15_top32_v1"
+CONTINUOUS_PROFILES = (CONTINUOUS_PROFILE, CONTINUOUS_C15_PROFILE)
 CONTINUOUS_BUDGETS = (15, 24, 32, 48)
 CONTINUOUS_UPSHIFT_CONFIRMATIONS = 2
 
@@ -54,6 +56,7 @@ class AdaptiveTreeBudget:
     def __init__(self, profile: str = PROFILE):
         if profile != PROFILE:
             raise ValueError(f"Unsupported AMTB profile: {profile}")
+        self.storage_capacity = STORAGE_CAPACITY
         self.generation = 0
         self.cohort_index = -1
         self.initial_ids: set[str] = set()
@@ -143,7 +146,7 @@ class AdaptiveTreeBudget:
         decision = self.active
         self._require(decision is not None and not self.built, "Build outside a fresh AMTB proposal")
         self._require(
-            rows == len(decision.request_ids) and capacity == STORAGE_CAPACITY,
+            rows == len(decision.request_ids) and capacity == self.storage_capacity,
             "AMTB build differs from its frozen rows or storage capacity",
         )
         self.built = True
@@ -190,21 +193,47 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
     Deployment profiles select legal actions; fixed actions support diagnosis.
     """
 
-    def __init__(self, fixed_budget: int = NARROW_BUDGET, max_requests: int = COHORT_SIZE, *, capabilities=None):
+    def __init__(
+        self,
+        fixed_budget: int = NARROW_BUDGET,
+        max_requests: int = COHORT_SIZE,
+        *,
+        capabilities=None,
+        lifecycle_profile: str = CONTINUOUS_PROFILE,
+        initial_budget: int = NARROW_BUDGET,
+    ):
         super().__init__()
+        if lifecycle_profile not in CONTINUOUS_PROFILES:
+            raise ValueError("Unknown continuous lifecycle profile")
+        small = lifecycle_profile == CONTINUOUS_C15_PROFILE
+        self.initial_budget = initial_budget
+        self.storage_capacity = 15 if small else STORAGE_CAPACITY
+        if small and (
+            capabilities is None
+            or capabilities.budgets != (7, 15)
+            or capabilities.backend != "dflash2-megatree-top32-c15-7-15-v1"
+            or capabilities.child_topk != 32
+            or capabilities.candidate_pool != 64
+            or capabilities.horizon != 15
+            or capabilities.max_requests != 8
+        ):
+            raise ValueError("Small C15 requires its explicit 7/15 Top32 capability")
+        expected_initial = min(capabilities.budgets) if small else NARROW_BUDGET
+        if type(initial_budget) is not int or initial_budget != expected_initial:
+            raise ValueError("Startup budget must match the explicit lifecycle minimum")
         if type(max_requests) is not int or not 1 <= max_requests <= COHORT_SIZE:
             raise ValueError("Continuous max requests must be in 1..8")
         self.max_requests = max_requests
         self.supported_budgets = CONTINUOUS_BUDGETS if capabilities is None else capabilities.budgets
         if (
-            NARROW_BUDGET not in self.supported_budgets
-            or not set(self.supported_budgets) <= set(CONTINUOUS_BUDGETS)
+            self.initial_budget not in self.supported_budgets
+            or not set(self.supported_budgets) <= set((7, 15) if small else CONTINUOUS_BUDGETS)
             or capabilities is not None
-            and capabilities.storage_capacity != STORAGE_CAPACITY
+            and capabilities.storage_capacity != self.storage_capacity
         ):
-            raise ValueError("Continuous backend requires known C48 actions and N15 startup")
+            raise ValueError("Continuous backend actions/storage differ from its explicit lifecycle")
         if type(fixed_budget) is not int or fixed_budget not in self.supported_budgets:
-            raise ValueError("Continuous budgets must use supported 15/24/32/48-node actions")
+            raise ValueError("Continuous budgets must use the explicit lifecycle actions")
         self.fixed_budget = fixed_budget
         self._live_slots: dict[str, int] = {}
         self._slot_generations: dict[int, int] = {}
@@ -213,14 +242,17 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self._live_peaks: dict[str, int] = {}
         self._total_blocks: int | None = None
         self.profile = None
-        self.hard_budget_limit = STORAGE_CAPACITY
+        self.hard_budget_limit = self.storage_capacity
         self.target_budget_histogram: dict[str, int] = {}
         self.capacity_fallbacks = 0
         self.draft_capacity_limited = False
         self.upshift_holds = self.confirmed_upshifts = 0
-        self._calibrated_budget = NARROW_BUDGET
+        self.admission_pressure_proposals = self.ordinary_waiting_proposals = 0
+        self._calibrated_budget = self.initial_budget
         self._upshift_signature = None
         self._upshift_matches = 0
+        self._online_signature = None
+        self._online_observations = 0
         self.last_consumed: tuple[tuple[str, int, int, int, int], ...] = ()
         self.joined_prefills = 0
         self.slot_reuses = 0
@@ -258,6 +290,10 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self._require(type(rows) is int and 1 <= rows <= self.max_requests, "Invalid proposal request count")
         self._require(type(prefill) is bool, "Missing actual host prefill flag")
         waiting_prefills = getattr(batch, "amtb_waiting_prefills", None)
+        admission_pressure = getattr(batch, "amtb_admission_pressure", None)
+        self._require(
+            admission_pressure is None or type(admission_pressure) is bool, "Invalid host admission-pressure snapshot"
+        )
         self._require(
             waiting_prefills is None or type(waiting_prefills) is int and waiting_prefills >= 0,
             "Invalid host waiting-prefill snapshot",
@@ -304,7 +340,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             self.joined_prefills += int(bool(self._live_slots))
             self.slot_reuses += int(previous > 0)
             self._live_slots[req] = slot
-            self._live_peaks[req] = NARROW_BUDGET
+            self._live_peaks[req] = self.initial_budget
         else:
             self._require(
                 all(self._live_slots.get(req) == slot for req, slot in zip(request_ids, slots)),
@@ -316,8 +352,16 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         if hasattr(batch, "seq_lens_np") and batch.seq_lens_np is not None:
             context = max(int(value) for value in batch.seq_lens_np[:rows])
         if self.profile is None:
-            preferred = NARROW_BUDGET if prefill else self.fixed_budget
+            preferred = self.initial_budget if prefill else self.fixed_budget
             legal = tuple(n for n in feasible if n <= preferred)
+            budget = max(legal) if legal else None
+        elif getattr(self.profile, "online_policy", None) is not None:
+            self._require(
+                context is None or 0 <= context <= self.profile.limits.max_model_len,
+                "Proposal exceeds the calibrated deployment context limit",
+            )
+            preferred = self._online_preference(batch, request_ids, prefill, waiting_prefills, admission_pressure)
+            legal = tuple(n for n in feasible if n <= preferred and n in self.profile.measured_budgets)
             budget = max(legal) if legal else None
         else:
             if waiting_prefills is None:
@@ -326,12 +370,23 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
                 budget, preferred = self.profile._choose_with_preference(None, prefill, context, feasible)
             else:
                 budget, preferred = self.profile._choose_with_preference(
-                    rows, prefill, context, feasible, waiting_prefills=waiting_prefills
+                    rows,
+                    prefill,
+                    context,
+                    feasible,
+                    waiting_prefills=waiting_prefills,
+                    admission_pressure=admission_pressure,
                 )
         self._require(budget is not None, "No legal resident budget remains; restart this worker")
+        if self.profile is not None and getattr(self.profile, "online_policy", None) is not None:
+            if budget > self.profile.online_policy.anchor_budget and budget != self._calibrated_budget:
+                self.confirmed_upshifts += 1
+            self._calibrated_budget = budget
+        self.admission_pressure_proposals += int(not prefill and admission_pressure is True)
+        self.ordinary_waiting_proposals += int(not prefill and bool(waiting_prefills) and admission_pressure is False)
         self.capacity_fallbacks += int(not prefill and budget < preferred)
         self.draft_capacity_limited = not prefill and budget < preferred
-        if self.profile is not None:
+        if self.profile is not None and getattr(self.profile, "online_policy", None) is None:
             budget = self._stabilize_calibrated_budget(
                 request_ids, prefill, waiting_prefills, feasible, budget, preferred
             )
@@ -398,7 +453,10 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
     def configure_capacity(self, total_blocks: int) -> None:
         """Bind immutable pool geometry once, before real requests are admitted."""
         self._require(
-            type(total_blocks) is int and total_blocks >= 177 and self._total_blocks is None and not self._live_slots,
+            type(total_blocks) is int
+            and total_blocks >= 10 * (self.initial_budget + 1) + 17
+            and self._total_blocks is None
+            and not self._live_slots,
             "Continuous capacity must be configured once before service",
         )
         self._total_blocks = total_blocks
@@ -407,7 +465,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         if self._total_blocks is None:
             # CPU call-chain checks and conservative initial operation cannot
             # authorize any growth without the actual initialized pool size.
-            return (NARROW_BUDGET,)
+            return (self.initial_budget,)
         selected = set(request_ids)
         return tuple(
             n
@@ -445,3 +503,31 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
             self._last_consumption_shape = shape
             self.consumption_transition_count += 1
             self.consumption_transitions.append((self.target_steps, rows, self.last_consumed))
+
+    def _online_preference(self, batch, request_ids, prefill, waiting, pressure):
+        """Use only host observations known before freezing this proposal.
+
+        Native begin has already verified prior publication consumption and
+        assigned current request/slot generations. No tensor, clock, future
+        Target row count, accepted path or arrival plan enters this rule.
+        """
+        policy = self.profile.online_policy
+        safe = (
+            not prefill
+            and len(request_ids) == 1
+            and waiting == 0
+            and pressure is False
+            and getattr(batch, "seq_lens_host_exact", None) is True
+        )
+        signature = tuple((req, *self._request_generations[req]) for req in request_ids) if safe else None
+        self._online_observations = (
+            self._online_observations + 1 if safe and signature == self._online_signature else int(safe)
+        )
+        self._online_signature = signature
+        if prefill:
+            return self.profile.fallback_budget
+        if safe and self._online_observations >= policy.minimum_observations:
+            return policy.upshift_budget
+        if safe and policy.upshift_budget > policy.anchor_budget:
+            self.upshift_holds += 1
+        return policy.anchor_budget

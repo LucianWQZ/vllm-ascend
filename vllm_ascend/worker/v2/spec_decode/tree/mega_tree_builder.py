@@ -21,9 +21,19 @@ class DFlash2MegaTreeBuilder:
         model: "DFlash2Qwen3ForCausalLM",
         *,
         common_top64: bool = False,
+        common_child_topk: int | None = None,
         adaptive_budget: AdaptiveTreeBudget | None = None,
         capabilities=None,
     ) -> None:
+        if common_child_topk is not None and (
+            common_child_topk != 32
+            or common_top64
+            or capabilities is None
+            or capabilities.backend != "dflash2-megatree-top32-c15-7-15-v1"
+            or capabilities.child_topk != 32
+        ):
+            raise ValueError("Explicit common Top32 requires the small C15 capability")
+        self.common_child_topk = common_child_topk
         self.common_top64 = common_top64
         self.adaptive_budget = adaptive_budget
         self.capabilities = capabilities
@@ -55,7 +65,7 @@ class DFlash2MegaTreeBuilder:
             self.successor_codebook,
         )
         scores = corrections.float() + unary_logits.float().unsqueeze(2)
-        return torch.topk(torch.log_softmax(scores, dim=-1), 64, dim=-1, sorted=True)
+        return torch.topk(torch.log_softmax(scores, dim=-1), self.common_child_topk or 64, dim=-1, sorted=True)
 
     def build(
         self,
@@ -67,13 +77,15 @@ class DFlash2MegaTreeBuilder:
     ) -> TreeLayout:
         from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import build_dflash2_tree
 
-        if self.common_top64:
+        if self.common_top64 or self.common_child_topk is not None:
             from vllm_ascend.ops.triton.spec_decode.tree.adaptive_tree import build_tree_from_sorted_child_scores
 
             values, slots = self.sorted_child_scores(candidate_ids, unary_logits, draft_hidden, root_token_ids)
             controller = self.adaptive_budget
             if controller is not None and controller.active is None:
                 raise RuntimeError("AMTB tree build without a frozen proposal")
+            if controller is not None and out.tokens.shape[1] != controller.storage_capacity:
+                raise ValueError("Unsupported logical budget or tree storage capacity")
             budget = out.tokens.shape[1] if controller is None else controller.active.budget
             tree = build_tree_from_sorted_child_scores(
                 candidate_ids.contiguous(),
@@ -82,6 +94,7 @@ class DFlash2MegaTreeBuilder:
                 out,
                 selection_budget=budget,
                 allow_continuous_budget=self.allow_continuous_budget,
+                **({"capabilities": self.capabilities} if self.common_child_topk is not None else {}),
             )
             if controller is not None:
                 controller.mark_built(candidate_ids.shape[0], out.tokens.shape[1])

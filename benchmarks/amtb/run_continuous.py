@@ -61,6 +61,9 @@ def load_plan(args):
         path = (base / spec["requests"]).resolve()
         rows = load_requests(path)
         arrival = (base / spec["arrivals"]).resolve() if spec.get("arrivals") else None
+        phase = spec.get("phase", "measure")
+        common.require(phase in ("measure", "warmup"), "Unknown complete-service phase")
+        common.require(phase != "warmup" or arrival is None, "Warmup bands require closed arrivals")
         plans.append(
             {
                 "label": spec["label"],
@@ -71,6 +74,7 @@ def load_plan(args):
                 "request_file_sha256": common.digest(path),
                 "arrival_file": str(arrival) if arrival else None,
                 "arrival_file_sha256": common.digest(arrival) if arrival else None,
+                **({"phase": "warmup"} if phase == "warmup" else {}),
             }
         )
     return plans
@@ -434,6 +438,22 @@ def tree_configuration(args):
         )
         if args.fixed_budget is not None:
             caps.plan(args.fixed_budget)
+    small = config["amtb_profile"] == "continuous_c15_7_15_top32_v1"
+    if small:
+        common.require(
+            args.amtb == "ON"
+            and backend.name == "megatree"
+            and args.native_budget == 15
+            and args.fixed_budget in (None, 7, 15)
+            and args.hard_budget_cap in (None, 7, 15)
+            and not getattr(args, "live_reclaim", False),
+            "Small profile requires real C15/Top32 actions7/15 and no live reclaim",
+        )
+    else:
+        common.require(
+            7 not in (args.fixed_budget, args.hard_budget_cap),
+            "N7 control actions require the explicit small C15 profile",
+        )
     if args.fixed_budget is not None:
         config["amtb_fixed_budget"] = args.fixed_budget
     if args.calibration_profile:
@@ -589,16 +609,17 @@ def execute(args):
         common.write_json(out / "raw_results.json", raw)
         for repeat in range(args.repeats):
             for plan in plans:
+                rewarm = plan.get("phase") == "warmup"
                 service = run_service(
                     llm,
                     tokenizer,
                     SamplingParams,
                     plan["rows"],
-                    label=f"measure_{repeat}/{plan['label']}",
+                    label=f"{'rewarm' if rewarm else 'measure'}_{repeat}/{plan['label']}",
                     concurrency=plan["concurrency"],
                     arrivals=plan["arrivals"],
                     timeout_s=args.timeout,
-                    service_sink=raw["services"],
+                    service_sink=raw["warmup_services"] if rewarm else raw["services"],
                     status_rpc=status_rpc,
                     injection_window=args.injection_window,
                 )
@@ -652,14 +673,16 @@ def main(argv=None):
         default="native",
         help="OFF reference selector: native defaults, or explicit common-Top64 mechanism control",
     )
-    parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
+    parser.add_argument("--native-budget", type=int, choices=(7, 15, 24, 32, 48), default=48)
     parser.add_argument(
-        "--fixed-budget", type=int, choices=(15, 24, 32, 48), help="Internal continuous-controller ablation"
+        "--fixed-budget", type=int, choices=(7, 15, 24, 32, 48), help="Internal continuous-controller ablation"
     )
     parser.add_argument(
         "--calibration-profile", help="Generated profile JSON, checked against the actual worker identity"
     )
-    parser.add_argument("--hard-budget-cap", type=int, choices=(15, 24, 32, 48), help="Explicit customer upper limit")
+    parser.add_argument(
+        "--hard-budget-cap", type=int, choices=(7, 15, 24, 32, 48), help="Explicit customer upper limit"
+    )
     parser.add_argument("--max-num-seqs", type=int, default=8)
     parser.add_argument(
         "--num-gpu-blocks", type=int, help="Identical state-pool limit for all arms; requires the pinned pool-cap patch"

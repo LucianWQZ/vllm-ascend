@@ -211,7 +211,12 @@ class TestBinaryTreeBackend(unittest.TestCase):
         P._exec_ast([P._selected_class(path, "TreeSpecConfig", ("validate_runtime",))], path, namespace)
         validate = namespace["TreeSpecConfig"].validate_runtime
         cfg = SimpleNamespace(
-            backend="fixed_binary_bfs", budget=48, amtb="ON", amtb_profile="continuous_v2", amtb_fixed_budget=15
+            backend="fixed_binary_bfs",
+            budget=48,
+            amtb="ON",
+            amtb_profile="continuous_v2",
+            amtb_fixed_budget=15,
+            amtb_max_budget=48,
         )
         runtime = SimpleNamespace(use_v2_model_runner=False)
         with patch.dict(sys.modules, {"vllm_ascend.worker.v2.spec_decode.tree.calibration_profile": C}):
@@ -332,6 +337,7 @@ class TestBinaryTreeBackend(unittest.TestCase):
                     raise RuntimeError("CPU_STOP_AFTER_BINARY_ARGV")
                 identity = F.identity()
                 identity["resource_limits"]["max_num_seqs"] = 4
+                identity["resource_limits"]["num_blocks"] = 1002
                 return dict(
                     loaded_worker_identity=[
                         dict(

@@ -54,15 +54,24 @@ class TreeScheduler(Scheduler):
         if profile is None:
             require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
             return
-        require(profile in (PROFILE, "continuous_v2"), "Unsupported tree lifecycle profile")
-        self._tree_continuous_profile = profile == "continuous_v2"
+        require(
+            profile in (PROFILE, "continuous_v2", "continuous_c15_7_15_top32_v1"), "Unsupported tree lifecycle profile"
+        )
+        self._tree_continuous_profile = profile in ("continuous_v2", "continuous_c15_7_15_top32_v1")
         self._tree_finite_profile = True
         validate_native_controls(self)
         validate_scope(self)
         if mode == "ON":
-            require(self.tree_budget == 48, "Adaptive reservations require native C48")
+            small = profile == "continuous_c15_7_15_top32_v1"
+            require(self.tree_budget == (15 if small else 48), "Adaptive lifecycle differs from native storage")
             self._amtb_reservation = (
-                AdaptiveTreeReservation(self.kv_cache_manager, continuous=True)
+                AdaptiveTreeReservation(
+                    self.kv_cache_manager,
+                    continuous=True,
+                    physical_capacity=self.tree_budget,
+                    initial_budget=7 if small else 15,
+                    lifecycle_profile=profile,
+                )
                 if self._tree_continuous_profile
                 else AdaptiveTreeReservation(self.kv_cache_manager)
             )
@@ -108,6 +117,11 @@ class TreeScheduler(Scheduler):
                 if self._tree_continuous_profile:
                     # Remaining queue after this schedule, not a future Target R.
                     output.amtb_waiting_prefills = len(self.waiting)
+                    output.amtb_admission_pressure = (
+                        helper.admission_pressure(self.waiting.peek_request().request_id if self.waiting else None)
+                        if helper is not None
+                        else False
+                    )
                     if self._amtb_live_reclaim_enabled:
                         self._amtb_last_scheduled = output
                 return output

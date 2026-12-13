@@ -286,6 +286,8 @@ def _production_chain(mode="ON", profile="finite8_15_32_v1", fixed_budget=15):
         "torch": torch,
         "AdaptiveTreeBudget": AdaptiveTreeBudget,
         "CONTINUOUS_PROFILE": _BUDGET.CONTINUOUS_PROFILE,
+        "CONTINUOUS_PROFILES": _BUDGET.CONTINUOUS_PROFILES,
+        "CONTINUOUS_C15_PROFILE": _BUDGET.CONTINUOUS_C15_PROFILE,
         "ContinuousTreeBudget": _BUDGET.ContinuousTreeBudget,
         "tree_backend": _CAPABILITIES.tree_backend,
         "logger": Mock(),

@@ -1156,6 +1156,7 @@ class NPUModelRunner(GPUModelRunner):
             prompt_lens=prompt_lens,
             # extra attributes for ascend npus.
             amtb_waiting_prefills=getattr(scheduler_output, "amtb_waiting_prefills", None),
+            amtb_admission_pressure=getattr(scheduler_output, "amtb_admission_pressure", None),
             seq_lens_np=self.input_buffers.seq_lens_np,
             seq_lens_host_exact=(
                 self.tree_shape is not None
@@ -1167,7 +1168,10 @@ class NPUModelRunner(GPUModelRunner):
 
         if isinstance(self.speculator, AscendDFlash2TreeSpeculator):
             controller = self.speculator.adaptive_budget
-            if controller is not None and self.speculator.tree_config.amtb_profile == "continuous_v2":
+            if controller is not None and self.speculator.tree_config.amtb_profile in (
+                "continuous_v2",
+                "continuous_c15_7_15_top32_v1",
+            ):
                 controller.observe_consumed(input_batch)
 
         if tree_depths is not None:

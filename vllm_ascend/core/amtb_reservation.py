@@ -111,11 +111,41 @@ class AdaptiveTreeReservation:
     no rollback, retry or live fallback after the native call has started.
     """
 
-    def __init__(self, kv_cache_manager: Any, *, continuous: bool = False, initial_budget: int = NARROW_BUDGET) -> None:
-        _require(type(continuous) is bool and initial_budget == NARROW_BUDGET, "Unsupported continuous startup budget")
+    def __init__(
+        self,
+        kv_cache_manager: Any,
+        *,
+        continuous: bool = False,
+        initial_budget: int = NARROW_BUDGET,
+        physical_capacity: int = PHYSICAL_CAPACITY,
+        lifecycle_profile: str | None = None,
+    ) -> None:
+        small = lifecycle_profile == "continuous_c15_7_15_top32_v1"
+        _require(
+            lifecycle_profile in (None, "continuous_v2", "continuous_c15_7_15_top32_v1"),
+            "Unsupported reservation lifecycle profile",
+        )
+        _require(
+            type(continuous) is bool
+            and type(initial_budget) is int
+            and initial_budget == (7 if small else NARROW_BUDGET),
+            "Unsupported continuous startup budget",
+        )
+        _require(
+            type(physical_capacity) is int
+            and (continuous and physical_capacity == 15 if small else physical_capacity in (48,)),
+            "Unsupported physical reservation capacity",
+        )
+        self._legal_budgets = (
+            (0, 7, 15) if small else (0, 15, 24, 32, 48) if continuous else (0, NARROW_BUDGET, WIDE_BUDGET)
+        )
+        self._physical_capacity = physical_capacity
         self._continuous = continuous
         self._initial_budget = initial_budget
         self._allocation_denials = 0
+        self._last_denied_prefill_id = None
+        self._admission_pressure = False
+        self._admission_pressure_activations = self._admission_pressure_clears = 0
         self._continuous_admissions = 0
         self._continuous_finishes = 0
         self._published: dict[str, int] = {}
@@ -167,15 +197,15 @@ class AdaptiveTreeReservation:
                     and manager.block_size == CONTEXT_BOUND
                     and manager.mamba_cache_mode == "none"
                     and spec.mamba_cache_mode == "none"
-                    and manager.num_speculative_blocks == PHYSICAL_CAPACITY
-                    and spec.num_speculative_blocks == PHYSICAL_CAPACITY
+                    and manager.num_speculative_blocks == self._physical_capacity
+                    and spec.num_speculative_blocks == self._physical_capacity
                     and spec.num_prefill_checkpoint_blocks == 0
                     and spec.is_draft is False
                     and getattr(spec.mamba_type, "name", None) == "GDN_ATTN",
                     "Unsupported native GDN geometry",
                 )
                 self._gdn.append(manager)
-                self._bounds.append(PHYSICAL_CAPACITY + 1)
+                self._bounds.append(self._physical_capacity + 1)
                 counts[0] += 1
             elif type(manager) is t.full:
                 _require(
@@ -309,7 +339,7 @@ class AdaptiveTreeReservation:
                 "Actual manager geometry changed",
             )
         _require(
-            all(m.num_speculative_blocks == PHYSICAL_CAPACITY for m in self._gdn),
+            all(m.num_speculative_blocks == self._physical_capacity for m in self._gdn),
             "Nested/global speculative reservation mutation",
         )
 
@@ -394,7 +424,7 @@ class AdaptiveTreeReservation:
             and type(maximum) is int
             and maximum > 0
             and len(prompt) == request.num_prompt_tokens
-            and len(prompt) + maximum + PHYSICAL_CAPACITY + 1 <= CONTEXT_BOUND,
+            and len(prompt) + maximum + self._physical_capacity + 1 <= CONTEXT_BOUND,
             "Actual request context exceeds 2048 or has unknown host tokens",
         )
         _require(
@@ -406,11 +436,11 @@ class AdaptiveTreeReservation:
         ids = request.spec_token_ids
         _require(ids is None or type(ids) is list, "Native published proposal list required")
         count = len(ids or ())
-        _require(0 <= count <= PHYSICAL_CAPACITY, "Published tree exceeds physical capacity")
+        _require(0 <= count <= self._physical_capacity, "Published tree exceeds physical capacity")
         if not count and request.num_computed_tokens >= request.num_prompt_tokens and num_new_tokens > 1:
-            count = PHYSICAL_CAPACITY  # Unknown padding is never a root-only proposal.
+            count = self._physical_capacity  # Unknown padding is never a root-only proposal.
         _require(
-            count in ((0, 15, 24, 32, 48) if self._continuous else (0, NARROW_BUDGET, WIDE_BUDGET)),
+            count in self._legal_budgets,
             "Only real published 0/15/24/32/48 budgets are supported"
             if self._continuous
             else "Only real published 0/15/32 budgets are supported",
@@ -439,7 +469,10 @@ class AdaptiveTreeReservation:
                 ids = request.spec_token_ids
                 _require(ids is None or type(ids) is list, "Native published proposal list required")
                 count = len(ids or ())
-                _require(count in (0, 15, 24, 32, 48), "Unsupported pending continuous tree length")
+                _require(
+                    count in self._legal_budgets and count <= self._physical_capacity,
+                    "Unsupported pending continuous tree length",
+                )
                 if request.request_id in self._peak:
                     published[request.request_id] = count
             _require(set(published) == set(self._peak), "Live reservation is absent from scheduler running requests")
@@ -466,6 +499,8 @@ class AdaptiveTreeReservation:
         if commitment > self._total_blocks - 1:
             # No native call, owner insertion, peak growth or block mutation.
             self._allocation_denials += 1
+            if request_id not in owners:
+                self._last_denied_prefill_id = request_id
             return False
         return True
 
@@ -545,7 +580,7 @@ class AdaptiveTreeReservation:
                     result = self._native_allocate(request, num_new_tokens, *args, **kwargs)
                 finally:
                     for manager in self._gdn:
-                        manager.num_speculative_blocks = PHYSICAL_CAPACITY
+                        manager.num_speculative_blocks = self._physical_capacity
                     self._active = False
                     self._pending.clear()
                 _require(result is not None, "Native allocation refused; abort cohort without rollback")
@@ -621,9 +656,16 @@ class AdaptiveTreeReservation:
         with self._lock:
             return {
                 "continuous": self._continuous,
+                "physical_capacity": self._physical_capacity,
+                "initial_budget": self._initial_budget,
+                "legal_budgets": self._legal_budgets,
                 "continuous_admissions": self._continuous_admissions,
                 "continuous_finishes": self._continuous_finishes,
                 "allocation_denials": self._allocation_denials,
+                "admission_pressure": self._admission_pressure,
+                "last_denied_prefill_id": self._last_denied_prefill_id,
+                "admission_pressure_activations": self._admission_pressure_activations,
+                "admission_pressure_clears": self._admission_pressure_clears,
                 "committed_bound": sum(
                     self._request_bound(max(n, self._published.get(req, 0))) for req, n in self._peak.items()
                 )
@@ -656,3 +698,27 @@ class AdaptiveTreeReservation:
             ):
                 del self._kv.allocate_slots
             self._closed = True
+
+    def admission_pressure(self, waiting_head_id: str | None) -> bool:
+        """Observe an unresolved actual denial, without allocating or freeing.
+
+        The owner ID only binds the failed FCFS admission to its current
+        queue entry. Once that owner leaves the head or current retained
+        and published commitments permit its minimum prefill, clear it.
+        """
+        with self._lock:
+            _require(self._continuous and self._failed is None, "Healthy continuous owner required")
+            _require(waiting_head_id is None or type(waiting_head_id) is str, "Invalid waiting owner")
+            commitment = sum(self._request_bound(max(n, self._published.get(req, 0))) for req, n in self._peak.items())
+            pressure = bool(
+                waiting_head_id is not None
+                and waiting_head_id == self._last_denied_prefill_id
+                and waiting_head_id not in self._peak
+                and commitment + self._request_bound(self._initial_budget) > self._total_blocks - 1
+            )
+            self._admission_pressure_activations += int(pressure and not self._admission_pressure)
+            self._admission_pressure_clears += int(self._admission_pressure and not pressure)
+            self._admission_pressure = pressure
+            if not pressure:
+                self._last_denied_prefill_id = None
+            return pressure
