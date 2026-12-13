@@ -145,6 +145,24 @@ class TreeBackend:
             or Path(row.get("loaded_builder_source", "")).resolve() != expected
         ):
             raise ValueError("Actual builder class/source differs from the selected checkout backend")
+        if row.get("backend_capabilities") is None:
+            # The original fixed MegaTree path has no adaptive capabilities.
+            # Validate its real geometry instead of inventing Top64 metadata.
+            capacity = row.get("physical_capacity")
+            self.capabilities(capacity)  # Check the supported benchmark layout.
+            if (
+                self.name != "megatree"
+                or self.experimental
+                or row.get("amtb") != "OFF"
+                or row.get("profile") is not None
+                or row.get("builder_common_top64") is not False
+                or row.get("native_state_slots") != capacity + 1
+                or row.get("H") != 15
+                or row.get("pool") != 64
+                or row.get("child_topk") != min(64, max(32, 1 << (capacity - 1).bit_length()))
+            ):
+                raise ValueError("Actual native MegaTree selector/layout differs from the supported fixed path")
+            return
         actual_caps = dict(row.get("backend_capabilities") or {})
         actual_caps["budgets"] = tuple(actual_caps.get("budgets", ()))
         if actual_caps != asdict(self.capabilities(row["physical_capacity"])):

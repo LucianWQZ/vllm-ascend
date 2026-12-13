@@ -49,7 +49,13 @@ def output_signature(service, inputs, eos_ids, reference=None):
     records = service["requests"]
     require([r["group"] for r in records] == [r["group"] for r in inputs], "Calibration population changed")
     signatures, passed = {}, True
-    # Reuse the exact independent CSV oracle already used by the service runner.
+    gsm_rows = ["question_sha256" in row for row in inputs]
+    require(all(gsm_rows) or not any(gsm_rows), "Mixed workloads cannot qualify")
+    is_gsm = bool(inputs) and all(gsm_rows)
+    if is_gsm:
+        common.oracle_module("gsm8k_adapter.py").validate_service_inputs(inputs)
+    # The independent CSV truth check remains mandatory. GSM mathematics is
+    # scored separately offline and never filters complete work or references.
     grader = common.oracle_module()
     for record, source in zip(records, inputs):
         output = record.get("output")
@@ -69,14 +75,16 @@ def output_signature(service, inputs, eos_ids, reference=None):
         passed &= (
             output["finished"] is True
             and answer["finish_reason"] == "stop"
+            and bool(ids)
             and all(type(token) is int and token >= 0 for token in ids)
+            and (not is_gsm or terminal is not None)
             and (terminal is None or terminal == len(ids) - 1)
             and (
                 answer["stop_reason"] is None or type(answer["stop_reason"]) is int and answer["stop_reason"] in eos_ids
             )
             and len(ids) <= source["sampling"]["max_tokens"]
             and output["input_token_ids"] == record["rendered_input_ids"]
-            and grader.grade(source["text"], answer["text"])["passed"]
+            and (is_gsm or grader.grade(source["text"], answer["text"])["passed"])
         )
     if reference is not None:
         passed &= signatures == reference
@@ -114,6 +122,25 @@ def validate_backend_workers(raw):
     backend = module.tree_backend(raw["args"]["tree_backend"])
     for row in raw["loaded_worker_identity"]:
         backend.validate_worker(row)
+
+
+def same_reference_implementation(reference, candidate):
+    """Allow only the declared role differences; do not relax source identity.
+
+    The native quality reference uses its real mixed-prefill execution. Fixed
+    AMTB candidates isolate prefill. Source, runtime, workload and numerical
+    identities must match; each role's physical limits are checked separately.
+    """
+    a = {k: v for k, v in reference.items() if k != "resource_limits"}
+    b = {k: v for k, v in candidate.items() if k != "resource_limits"}
+    if a.get("execution_mode") != b.get("execution_mode"):
+        if (a.get("execution_mode"), b.get("execution_mode")) != (
+            "eager-synchronous-native-prefill",
+            "eager-synchronous-isolated-complete-prefill",
+        ):
+            return False
+        b["execution_mode"] = a["execution_mode"]
+    return a == b
 
 
 def launch(argv, output, remaining, journal):
@@ -196,6 +223,16 @@ def launch(argv, output, remaining, journal):
 def collect(args):
     module = reduction.calibration_module()
     plan = read(args.plan)
+    target_numerics = getattr(args, "target_numerics", "native")
+    require(
+        target_numerics
+        in (
+            "native",
+            "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+            "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+        ),
+        "Unknown common Target numerical implementation",
+    )
     backend = module.tree_backend(plan.get("backend", "megatree"))
     live_reclaim = plan.get("live_reclaim", False)
     require(type(live_reclaim) is bool, "live_reclaim must be a bool")
@@ -287,6 +324,7 @@ def collect(args):
     if not args.run:
         return {
             "model_loaded": False,
+            "target_numerics": target_numerics,
             "backend": backend.name,
             "loads": loads,
             "budgets": budgets,
@@ -305,6 +343,7 @@ def collect(args):
     write(args.output / "load_plan.json", loads)
     state = {
         "plan": plan,
+        "target_numerics": target_numerics,
         "reference_budget": reference_budget,
         "hard_budget_cap": hard_budget_cap,
         "devices": os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
@@ -344,6 +383,8 @@ def collect(args):
                 "OFF" if budget is None else "ON",
                 "--amtb-profile",
                 "continuous_v2",
+                "--target-numerics",
+                target_numerics,
                 "--tree-backend",
                 "megatree" if budget is None else backend.name,
                 "--native-budget",
@@ -376,6 +417,10 @@ def collect(args):
             write(args.output / "collection_state.json", state)
             raw = launch(argv, job, remaining, journal)
             discovered = actual_identity(raw)
+            require(
+                discovered["runtime_versions"].get("target_numerics", "native") == target_numerics,
+                "Actual common Target numerical implementation differs from the calibration request",
+            )
             limits = discovered["resource_limits"]
             require(
                 limits["max_model_len"] == plan["context"]
@@ -456,8 +501,7 @@ def collect(args):
                     "Calibration implementation or resource identity changed",
                 )
                 require(
-                    {k: v for k, v in discovered.items() if k != "resource_limits"}
-                    == {k: v for k, v in reference_identity.items() if k != "resource_limits"},
+                    same_reference_implementation(reference_identity, discovered),
                     "Reference and calibration model/runtime/source contracts differ",
                 )
                 identity = discovered
@@ -565,6 +609,16 @@ def main():
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--run", action="store_true", help="Explicitly load models on the caller's assigned TP2 pair")
+    parser.add_argument(
+        "--target-numerics",
+        choices=(
+            "native",
+            "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+            "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+        ),
+        default="native",
+        help="Common Target numerical implementation for the reference and every calibration candidate",
+    )
     parser.add_argument("--max-seconds", type=float, default=3600)
     parser.add_argument("--max-model-loads", type=int, default=5)
     parser.add_argument("--max-services", type=int, default=32)

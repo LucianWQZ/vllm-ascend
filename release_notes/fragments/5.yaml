@@ -1,0 +1,4 @@
+pr: 5
+entries:
+  - category: performance
+    text: The optional Qwen3.5 common numerical reference now gathers selected padded KV pages without materializing the full cache pool. All compared decoding roles must use the same helper revision and fresh calibration.

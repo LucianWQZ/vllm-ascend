@@ -461,17 +461,23 @@ class NPUWorker(WorkerBase):
 
         return worker_live_reclaim(self, **kwargs)
 
-    def tree_speculation_status(self, synchronize: bool = False) -> dict:
+    def tree_speculation_status(self, synchronize: bool = False, deployment_identity: bool = False) -> dict:
         """Inspect native tree retirement and optionally drain this TP device."""
         from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import tree_speculation_status
 
-        return tree_speculation_status(self, synchronize=synchronize)
+        return tree_speculation_status(self, synchronize=synchronize, deployment_identity=deployment_identity)
 
     def target_only_status(self, synchronize: bool = False) -> dict:
         """Inspect a non-speculative V2 worker and optionally drain its device."""
         from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import target_only_status
 
         return target_only_status(self, synchronize=synchronize)
+
+    def common_numerics_status(self) -> dict:
+        """Inspect the loaded common arithmetic by a registered, idle-only RPC."""
+        from vllm_ascend.worker.v2.spec_decode.tree.runtime_status import common_numerics_status
+
+        return common_numerics_status(self)
 
     def shutdown(self) -> None:
         state = getattr(getattr(self, "model_runner", None), "eplb_state", None)

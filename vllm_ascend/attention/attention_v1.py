@@ -1819,6 +1819,13 @@ class AscendAttentionBackendImpl(AttentionImpl):
         output: torch.Tensor,
     ):
         with attention_transfer_window():
+            if getattr(self, "_target_numerics", "native") in (
+                "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
+                "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+            ):
+                from vllm_ascend.ops.stable_attention_ref import canonical_valid_prefix_attention
+
+                return canonical_valid_prefix_attention(self, query, key, value, kv_cache, attn_metadata, output)
             num_tokens = query.shape[0]
 
             if (

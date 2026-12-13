@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Small host counters and an explicit native idle/drain RPC for tree runs."""
 
+import inspect
+import time
 from dataclasses import asdict
 
 
@@ -14,6 +16,7 @@ class TreeRuntimeCounters:
         self.target_request_rows = 0
         self.physical_request_rows = 0
         self.target_r_histogram: dict[str, int] = {}
+        self.target_budget_histogram: dict[str, int] = {}
 
     def observe(self, batch) -> None:
         if getattr(batch, "is_dummy", False):
@@ -26,6 +29,11 @@ class TreeRuntimeCounters:
         self.physical_request_rows += batch.num_reqs_after_padding
         key = str(batch.num_reqs)
         self.target_r_histogram[key] = self.target_r_histogram.get(key, 0) + 1
+        counts = getattr(batch, "num_draft_tokens_per_req", None)
+        for index in range(batch.num_reqs):
+            count = 0 if counts is None else int(counts[index])
+            key = f"{batch.num_reqs}/{count}"
+            self.target_budget_histogram[key] = self.target_budget_histogram.get(key, 0) + 1
 
     def snapshot(self) -> dict:
         return dict(
@@ -36,10 +44,139 @@ class TreeRuntimeCounters:
             target_request_rows=self.target_request_rows,
             physical_request_rows=self.physical_request_rows,
             target_r_histogram=dict(self.target_r_histogram),
+            target_budget_histogram=dict(self.target_budget_histogram),
         )
 
 
-def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
+def read_cache_geometry(worker):
+    runner = worker.model_runner
+    handler = runner.draft_tokens_handler
+    controller = getattr(runner.speculator, "adaptive_budget", None)
+    if (
+        runner.req_states.req_id_to_index
+        or getattr(handler, "_pending_counts", {})
+        or getattr(handler, "_draft_tokens_by_req", {})
+        or controller is not None
+        and (controller.active is not None or controller.completed is not None)
+    ):
+        raise RuntimeError("Cache geometry must be captured idle, before request admission")
+    config = runner.kv_cache_config
+    tensors = [
+        dict(
+            size_bytes=int(t.size),
+            layers=list(t.layers),
+            layer_stride_bytes=int(t.layer_stride),
+            block_stride_bytes=int(t.block_stride),
+            offset_bytes=int(t.offset),
+            host_resident=bool(t.host_resident),
+        )
+        for t in config.kv_cache_tensors
+    ]
+
+    def spec_geometry(spec):
+        row = dict(
+            spec_type=type(spec).__name__,
+            page_size_bytes=int(spec.page_size_bytes),
+            block_size=int(spec.block_size),
+            is_draft=bool(getattr(spec, "is_draft", False)),
+        )
+        for name in (
+            "num_kv_heads",
+            "head_size",
+            "state_alignment",
+            "page_size_padded",
+            "num_speculative_blocks",
+            "num_prefill_checkpoint_blocks",
+            "tp_replicated",
+        ):
+            value = getattr(spec, name, None)
+            if value is not None:
+                row[name] = value
+        if hasattr(spec, "shapes"):
+            row["state_shapes"] = [list(s) for s in spec.shapes]
+        if hasattr(spec, "dtypes"):
+            row["state_dtypes"] = [str(d) for d in spec.dtypes]
+        if hasattr(spec, "kv_cache_specs"):
+            row["per_layer_specs"] = {name: spec_geometry(child) for name, child in spec.kv_cache_specs.items()}
+        return row
+
+    groups = [
+        dict(
+            layer_names=list(g.layer_names),
+            geometry=spec_geometry(g.kv_cache_spec),
+            host_resident=bool(g.host_resident),
+        )
+        for g in config.kv_cache_groups
+    ]
+    allocations, seen, views = [], {}, []
+    for cache in runner.kv_caches:
+        storage = cache.untyped_storage()
+        key = (str(cache.device), int(storage.data_ptr()), int(storage.nbytes()))
+        index = seen.get(key)
+        if index is None:
+            index = len(allocations)
+            seen[key] = index
+            allocations.append(dict(allocation=index, device=str(cache.device), bytes=int(storage.nbytes())))
+        views.append(
+            dict(
+                allocation=index,
+                shape=list(cache.shape),
+                stride=list(cache.stride()),
+                dtype=str(cache.dtype),
+                storage_offset_elements=int(cache.storage_offset()),
+                visible_elements=int(cache.numel()),
+                element_bytes=int(cache.element_size()),
+            )
+        )
+    if not allocations or not tensors or config.num_blocks <= 0:
+        raise RuntimeError("No initialized cache allocation to qualify")
+    cache_config = runner.vllm_config.cache_config
+    return dict(
+        rank=worker.rank,
+        physical_capacity=runner.speculator.budget,
+        initialized_num_blocks=int(config.num_blocks),
+        requested_memory_utilization=float(cache_config.gpu_memory_utilization),
+        requested_num_blocks_override=getattr(cache_config, "num_gpu_blocks_override", None),
+        configured_tensor_size_sum_bytes=sum(t["size_bytes"] for t in tensors),
+        configured_tensor_bytes_may_alias=True,
+        actual_unique_storage_bytes=sum(a["bytes"] for a in allocations),
+        actual_unique_allocations=allocations,
+        actual_cache_views=views,
+        configured_cache_tensors=tensors,
+        configured_cache_groups=groups,
+        cache_layout=getattr(config, "kv_cache_layout", None),
+        scope=(
+            "Initialized allocation/storage and spec host metadata; unique storage deduplicated, "
+            "no tensor readback or synchronization"
+        ),
+    )
+
+
+def _prepare_deployment_observability(worker, counts) -> None:
+    """Explicit idle startup work; ordinary native service keeps its defaults."""
+    if any(counts.values()):
+        raise RuntimeError("Discover deployment identity while native state is idle, before warmup")
+    runner = worker.model_runner
+    if getattr(runner, "tree_runtime_counters", None) is None:
+        runner.tree_runtime_counters = TreeRuntimeCounters()
+    spec = runner.speculator
+    if getattr(spec, "calibration_identity", None) is not None:
+        return
+    from .runtime_profile import discover_deployment_identity
+
+    started = time.perf_counter()
+    try:
+        spec.calibration_identity = discover_deployment_identity(
+            spec.vllm_config, runner.kv_cache_config, worker.device
+        )
+        spec.calibration_identity_error = None
+    except (OSError, ValueError, RuntimeError) as error:
+        spec.calibration_identity_error = str(error)
+    finally:
+        spec.calibration_identity_prepare_s = time.perf_counter() - started
+
+
+def tree_speculation_status(worker, *, synchronize: bool = False, deployment_identity: bool = False) -> dict:
     """Called by name on each TP worker; never substitute a client-side drain."""
     runner = worker.model_runner
     spec = getattr(runner, "speculator", None)
@@ -62,6 +199,8 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         )
 
     before = counts()
+    if deployment_identity:
+        _prepare_deployment_observability(worker, before)
     if synchronize:
         if any(before.values()):
             raise RuntimeError("Native requests/publications must retire before device drain")
@@ -79,6 +218,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         device=str(worker.device),
         amtb=config.amtb,
         backend=getattr(config, "backend", "megatree"),
+        builder_common_top64=bool(getattr(spec.tree_builder, "common_top64", False)),
         backend_capabilities=(
             None if getattr(spec.tree_builder, "capabilities", None) is None else asdict(spec.tree_builder.capabilities)
         ),
@@ -91,6 +231,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
             if getattr(config, "amtb_live_reclaim", False)
             else "disabled"
         ),
+        initialized_cache_geometry=read_cache_geometry(worker) if deployment_identity else None,
         calibration_identity=getattr(spec, "calibration_identity", None),
         calibration_identity_error=getattr(spec, "calibration_identity_error", None),
         calibration_identity_prepare_s=getattr(spec, "calibration_identity_prepare_s", None),
@@ -140,6 +281,102 @@ def tree_speculation_status(worker, *, synchronize: bool = False) -> dict:
         loaded_builder_source=spec.tree_builder.build.__func__.__code__.co_filename,
         loaded_builder_class=type(spec.tree_builder).__name__,
         loaded_handler_source=type(handler).set_draft_tokens.__code__.co_filename,
+    )
+
+
+def common_numerics_status(worker) -> dict:
+    """Read the loaded numerical implementation once, while the worker is idle.
+
+    This named RPC never installs methods, copies device tensors, or runs in
+    the proposal path. Shapes, formats and object identities are host metadata.
+    """
+    import inspect
+    import re
+    from collections import Counter
+
+    import torch_npu
+    import vllm
+
+    import vllm_ascend
+    from vllm_ascend.ascend_config import get_ascend_config
+
+    runner = worker.model_runner
+    if runner.req_states.req_id_to_index or runner.execute_model_state is not None:
+        raise RuntimeError("Read common numerics while the worker is idle")
+    model = runner.model
+    mode = get_ascend_config().target_numerics
+    methods, formats, dtypes = Counter(), Counter(), Counter()
+    decoder_tiles, head_tiles = Counter(), Counter()
+    apply_sources, norm_sources, attention_sources = set(), set(), set()
+    keep_nd = norm_count = norm_marked = attention_count = attention_marked = 0
+    for name, module in model.named_modules():
+        method, weight = getattr(module, "quant_method", None), getattr(module, "weight", None)
+        if (
+            (name.startswith("language_model.model.layers.") or name == "language_model.lm_head")
+            and method is not None
+            and weight is not None
+            and weight.ndim == 2
+        ):
+            methods[type(method).__name__] += 1
+            tiles = head_tiles if name == "language_model.lm_head" else decoder_tiles
+            tiles[str(getattr(method, "_target_row_tile", None))] += 1
+            formats[str(torch_npu.get_npu_format(weight))] += 1
+            dtypes[str(weight.dtype)] += 1
+            keep_nd += bool(getattr(module, "skip_weight_nz_conversion", False))
+            apply_sources.add(inspect.getsourcefile(method.apply))
+        if re.fullmatch(
+            r"language_model\.model\.(?:layers\.\d+\.(?:input_layernorm|post_attention_layernorm)|norm)", name
+        ):
+            norm_count += 1
+            norm_marked += getattr(module, "_target_numerics", None) == mode
+            norm_sources.add(inspect.getsourcefile(module.forward_oot))
+        if re.fullmatch(r"language_model\.model\.layers\.\d+\.self_attn\.attn", name):
+            attention_count += 1
+            attention_marked += getattr(module.impl, "_target_numerics", None) == mode
+            attention_sources.add(inspect.getsourcefile(module.impl.forward_impl))
+    speculator = getattr(runner, "speculator", None)
+    draft = getattr(speculator, "model", None)
+    head = model.language_model.lm_head
+    draft_fixed_nonhead = []
+    if draft is not None:
+        draft_fixed_nonhead = [
+            name
+            for name, module in draft.named_modules()
+            if module is not head
+            and type(getattr(module, "quant_method", None)).__name__
+            in ("FixedRowTargetLinearMethod", "FixedRowTargetHeadMethod")
+        ]
+    return dict(
+        rank=worker.rank,
+        numerical_version=mode,
+        matrix_count=sum(methods.values()),
+        matrix_method_counts=dict(methods),
+        decoder_row_tile_counts=dict(decoder_tiles),
+        head_row_tile_counts=dict(head_tiles),
+        matrix_format_counts=dict(formats),
+        matrix_dtype_counts=dict(dtypes),
+        matrix_keep_nd_count=keep_nd,
+        matrix_apply_sources=sorted(apply_sources, key=str),
+        norm_site_count=norm_count,
+        marked_norm_site_count=norm_marked,
+        norm_forward_sources=sorted(norm_sources, key=str),
+        norm_contract=(
+            "Native dispatch"
+            if mode == "native"
+            else "129 marked sites; residual-present branch uses SDK16; residual=None stays native"
+        ),
+        full_attention_count=attention_count,
+        marked_full_attention_count=attention_marked,
+        attention_forward_impl_sources=sorted(attention_sources, key=str),
+        speculator_is_none=speculator is None,
+        actual_shared_head_alias=draft is not None and getattr(draft, "lm_head", None) is head,
+        actual_head_method=type(head.quant_method).__name__,
+        draft_fixed_nonhead=draft_fixed_nonhead,
+        request_slots_before_generation=len(runner.req_states.req_id_to_index),
+        actual_budget=None if speculator is None else speculator.budget,
+        physical_capacity=None if speculator is None else speculator.tree.tokens.shape[1],
+        loaded_sources=dict(core=vllm.__file__, ascend=vllm_ascend.__file__),
+        status_installs_numerics=False,
     )
 
 
@@ -226,7 +463,7 @@ def target_only_status(worker, *, synchronize: bool = False) -> dict:
         decode_proposal_r_budget_histogram={},
         cohort_index=None,
         continuous_lifecycle=None,
-        loaded_runner_source=runner.execute_model.__func__.__code__.co_filename,
-        loaded_sampler_source=runner.sample.__func__.__code__.co_filename,
-        loaded_handler_source=type(handler).discard.__code__.co_filename,
+        loaded_runner_source=inspect.unwrap(runner.execute_model).__code__.co_filename,
+        loaded_sampler_source=inspect.unwrap(runner.sample).__code__.co_filename,
+        loaded_handler_source=inspect.unwrap(type(handler).discard).__code__.co_filename,
     )
