@@ -71,6 +71,10 @@ def continuous_argv(argv):
 
 def main():
     argv = continuous_argv(sys.argv[1:])
+    if "--run" in argv:
+        from custom_op_runtime import prepare_custom_op_environment
+
+        prepare_custom_op_environment()
     from run_continuous import main as run_continuous_main
 
     sys.argv = [str(Path(__file__).with_name("run_continuous.py")), *argv]

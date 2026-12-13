@@ -16,8 +16,8 @@ prefill, explicit KV byte limits and unsupported budgets fail closed.
 OFF in this frontend uses the chosen physical budget with native child Top32.
 The previously delivered general customer entry defaults to OFF48/Top64; that
 is a separate comparison, not the same role as frontend OFF15 or OFF24.
-`run_nodes24.py` remains the fixed-24 compatibility entry. The default and
-examples must be selected from matching DEV before independent confirmation.
+`run_nodes24.py` remains the fixed-24 compatibility entry. The default is15, selected among the two implemented history budgets on
+matching CSV DEV. Independent confirmation remains separate.
 
 Each build uses H15/Pool64:960 candidate IDs and61,440 conditional score slots.
 ON uses the common Top64 interface. Its index belongs to the request and slot
@@ -46,6 +46,10 @@ incomplete package. The frontend checks required files before model loading
 and reports missing assets; it does not install an SDK or change global OPP
 configuration. A task-local link to an already built, version-matched complete
 vendor is also valid; preserve and record that link's resolved target.
+The public node and continuous CLIs register the canonical package before the
+first Torch import. Worker bootstrap keeps that canonical path after spawning;
+this shared loading rule applies to ON and its reference roles. It does not
+change the model or node scores.
 
 ```bash
 python benchmarks/amtb/prepare_continuous.py --generate --preset smoke \

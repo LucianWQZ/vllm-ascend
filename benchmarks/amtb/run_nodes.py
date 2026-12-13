@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 NUMERICS = "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6"
-DEFAULT_BUDGET = 24
+DEFAULT_BUDGET = 15
 
 
 def check_custom_op_package(source_root=None):
@@ -123,7 +123,9 @@ def main():
     argv = continuous_argv(sys.argv[1:])
     if "--run" in argv:
         try:
-            check_custom_op_package()
+            from custom_op_runtime import prepare_custom_op_environment
+
+            prepare_custom_op_environment()
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
     from run_continuous import main as run_continuous_main
