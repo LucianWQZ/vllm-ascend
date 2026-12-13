@@ -714,6 +714,29 @@ class NPUWorker(WorkerBase):
         num_blocks = plan.get_num_blocks(available_bytes)
         return num_blocks * sum(spec.page_size_bytes for spec in plan.logical_cache_spec.values())
 
+    def _reserve_node_selection_memory(self, profile_result) -> None:
+        selector = getattr(getattr(self.model_runner, "speculator", None), "node_selector", None)
+        if selector is None:
+            return
+        reserve = selector.planner_reserve_bytes
+        if type(reserve) is not int or reserve < 1:
+            raise ValueError("History selection has no valid persistent allocation reserve")
+        before = profile_result.non_kv_cache_memory
+        profile_result.non_kv_cache_memory += reserve
+        self._node_selection_memory_receipt = dict(
+            **selector.memory_accounting,
+            non_kv_cache_memory_before_reserve=before,
+            non_kv_cache_memory_after_reserve=profile_result.non_kv_cache_memory,
+            requested_memory_bytes=self.requested_memory,
+            unscaled_KV_bytes_before_reserve=self.requested_memory - before,
+            unscaled_KV_bytes_after_reserve=self.requested_memory - profile_result.non_kv_cache_memory,
+            applied_before_multi_group_conversion=True,
+            scope=(
+                "Additional persistent selector allocation created before the model loading profiler; "
+                "native selection adds no reserve"
+            ),
+        )
+
     @torch.inference_mode()
     def determine_available_memory(self) -> int:
         """Profiles the peak memory usage of the model to determine how much
@@ -777,6 +800,7 @@ class NPUWorker(WorkerBase):
         profile_result.non_kv_cache_memory = (
             profile_result.non_torch_increase + profile_result.torch_peak_increase + profile_result.weights_memory
         )
+        self._reserve_node_selection_memory(profile_result)
 
         # Save per-category memory for use in compile_or_warm_up_model() (step 5).
         self.peak_activation_memory = profile_result.torch_peak_increase

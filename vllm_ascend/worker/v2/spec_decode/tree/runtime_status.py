@@ -17,6 +17,7 @@ class TreeRuntimeCounters:
         self.physical_request_rows = 0
         self.target_r_histogram: dict[str, int] = {}
         self.target_budget_histogram: dict[str, int] = {}
+        self.target_phase_budget_histogram: dict[str, int] = {}
 
     def observe(self, batch) -> None:
         if getattr(batch, "is_dummy", False):
@@ -30,10 +31,16 @@ class TreeRuntimeCounters:
         key = str(batch.num_reqs)
         self.target_r_histogram[key] = self.target_r_histogram.get(key, 0) + 1
         counts = getattr(batch, "num_draft_tokens_per_req", None)
+        phases = getattr(batch, "is_prefilling_np", None)
         for index in range(batch.num_reqs):
             count = 0 if counts is None else int(counts[index])
             key = f"{batch.num_reqs}/{count}"
             self.target_budget_histogram[key] = self.target_budget_histogram.get(key, 0) + 1
+            # Logical phase is independent of graph eligibility or the physical
+            # prefill-as-decode route. Unknown is retained, never called decode.
+            phase = "unknown" if phases is None else "prefill" if bool(phases[index]) else "decode"
+            key = f"{phase}/{batch.num_reqs}/{count}"
+            self.target_phase_budget_histogram[key] = self.target_phase_budget_histogram.get(key, 0) + 1
 
     def snapshot(self) -> dict:
         return dict(
@@ -45,6 +52,7 @@ class TreeRuntimeCounters:
             physical_request_rows=self.physical_request_rows,
             target_r_histogram=dict(self.target_r_histogram),
             target_budget_histogram=dict(self.target_budget_histogram),
+            target_phase_budget_histogram=dict(self.target_phase_budget_histogram),
         )
 
 
@@ -196,6 +204,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
             unconsumed_proposal=controller is not None and controller.completed is not None,
             reclaim_transition_active=reclaim is not None and reclaim.transition_state()["active"],
             reclaim_poisoned=reclaim is not None and reclaim.failed,
+            node_selection_owners=len(getattr(getattr(spec, "node_selector", None), "owners", {})),
         )
 
     before = counts()
@@ -223,6 +232,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
             None if getattr(spec.tree_builder, "capabilities", None) is None else asdict(spec.tree_builder.capabilities)
         ),
         profile=config.amtb_profile,
+        budget_controller_class=None if controller is None else type(controller).__name__,
         live_reclaim_enabled=bool(getattr(config, "amtb_live_reclaim", False)),
         live_reclaim_control_mode=(
             "auto"
@@ -245,6 +255,12 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
         target_graphs=len(runner.cudagraph_manager.graphs),
         tree_graphs=len(spec._tree_graphs),
         failed=bool(controller is not None and controller.failed or reclaim is not None and reclaim.failed),
+        node_selection=(
+            None
+            if getattr(spec, "node_selector", None) is None
+            else spec.node_selector.status(include_device_metrics=synchronize)
+        ),
+        node_selection_memory_planning=getattr(worker, "_node_selection_memory_receipt", None),
         reclaim_transition=None if reclaim is None else reclaim.transition_state(),
         synchronize_calls=int(synchronize),
         native_idle_before_synchronize=not any(before.values()),

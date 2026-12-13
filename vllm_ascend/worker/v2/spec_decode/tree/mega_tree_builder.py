@@ -64,6 +64,9 @@ class DFlash2MegaTreeBuilder:
         draft_hidden: torch.Tensor,
         root_token_ids: torch.Tensor,
         out: TreeLayout,
+        *,
+        node_selector=None,
+        selection_context=None,
     ) -> TreeLayout:
         from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import build_dflash2_tree
 
@@ -75,14 +78,23 @@ class DFlash2MegaTreeBuilder:
             if controller is not None and controller.active is None:
                 raise RuntimeError("AMTB tree build without a frozen proposal")
             budget = out.tokens.shape[1] if controller is None else controller.active.budget
-            tree = build_tree_from_sorted_child_scores(
-                candidate_ids.contiguous(),
-                values,
-                slots,
-                out,
-                selection_budget=budget,
-                allow_continuous_budget=self.allow_continuous_budget,
-            )
+            if (
+                node_selector is not None
+                and selection_context is not None
+                and budget in node_selector.supported_budgets
+            ):
+                tree = node_selector.build(candidate_ids, values, slots, root_token_ids, out, selection_context)
+            else:
+                tree = build_tree_from_sorted_child_scores(
+                    candidate_ids.contiguous(),
+                    values,
+                    slots,
+                    out,
+                    selection_budget=budget,
+                    allow_continuous_budget=self.allow_continuous_budget,
+                )
+                if node_selector is not None and selection_context is not None:
+                    node_selector.note_selection("native", budget, candidate_ids.shape[0])
             if controller is not None:
                 controller.mark_built(candidate_ids.shape[0], out.tokens.shape[1])
             return tree

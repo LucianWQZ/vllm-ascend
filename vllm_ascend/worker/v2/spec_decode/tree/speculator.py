@@ -22,6 +22,7 @@ from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import BudgetPro
 from vllm_ascend.worker.v2.spec_decode.tree.layout import TreeLayout
 from vllm_ascend.worker.v2.spec_decode.tree.mega_tree_builder import DFlash2MegaTreeBuilder
 from vllm_ascend.worker.v2.spec_decode.tree.metrics import TreeGraphStats
+from vllm_ascend.worker.v2.spec_decode.tree.node_profile import FIXED_NODE_PROFILE, resolve_node_selector
 from vllm_ascend.worker.v2.spec_decode.tree.runtime_profile import discover_deployment_identity
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 
@@ -46,6 +47,18 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         tree_cfg = get_ascend_config().tree_spec_config
         assert tree_cfg is not None
         self.tree_config = tree_cfg
+        self.node_selector = None
+        self._node_selection_context = None
+        if resolve_node_selector(tree_cfg) == "history_direct_v1":
+            from vllm_ascend.worker.v2.spec_decode.tree.history_selector import RequestLocalHistory
+
+            self.node_selector = RequestLocalHistory(self.max_num_reqs, device)
+        elif resolve_node_selector(tree_cfg) in ("conditional_temperature_v1", "conditional_execution_identity_v1"):
+            from vllm_ascend.worker.v2.spec_decode.tree.temperature_selector import ConditionalTemperatureSelector
+
+            self.node_selector = ConditionalTemperatureSelector(
+                self.max_num_reqs, device, calibrate=resolve_node_selector(tree_cfg) == "conditional_temperature_v1"
+            )
         self.backend = tree_backend(getattr(tree_cfg, "backend", "megatree"))
         self.backend_capabilities = (
             self.backend.capabilities(tree_cfg.budget)
@@ -53,7 +66,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             else None
         )
         self.adaptive_budget = None
-        if tree_cfg.amtb == "ON":
+        if tree_cfg.amtb == "ON" and tree_cfg.amtb_profile != FIXED_NODE_PROFILE:
             self.adaptive_budget = (
                 ContinuousTreeBudget(
                     tree_cfg.amtb_fixed_budget or 15, self.max_num_reqs, capabilities=self.backend_capabilities
@@ -226,6 +239,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         is_profile: bool = False,
         num_speculative_tokens: int | None = None,
     ) -> torch.Tensor:
+        if self._node_selection_context is not None:
+            raise RuntimeError("Nested history node-selection proposal")
         # Profiling still runs the native dummy draft/build path in eager mode.
         # It has no live request decision; keep its conservative physical shape.
         # Restore the real controller even if a dummy kernel raises.
@@ -244,6 +259,13 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
                 set(handler._draft_tokens_by_req),
             )
         try:
+            if self.node_selector is not None and not dummy_run:
+                self._node_selection_context = self.node_selector.context(
+                    input_batch,
+                    self.tree_draft_tokens_handler.req_states,
+                    self.input_buffers.positions,
+                    self.num_query_per_req,
+                )
             if num_speculative_tokens not in (None, 0, self.num_speculative_steps):
                 raise ValueError(
                     "Tree speculation requires a fixed draft depth; dynamic speculative token counts are not supported."
@@ -305,6 +327,7 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
                 controller.abort()
             raise
         finally:
+            self._node_selection_context = None
             if dummy_run:
                 self.tree_builder.adaptive_budget = saved_builder_controller
 
@@ -329,6 +352,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
                     group.get_metadata_builder().update_draft_decode_metadata()
 
     def capture(self) -> None:
+        if self.node_selector is not None:
+            raise ValueError("History node selection currently supports eager execution only")
         logger.info("Capturing model for %s speculator...", self._speculator_name)
         self.sample_indices.zero_()
         self.sample_pos.zero_()
@@ -383,12 +408,19 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         lattice_shape = (num_reqs, self.num_speculative_steps, self.candidate_size)
         query_ids = self.input_buffers.input_ids[: num_reqs * self.num_query_per_req]
         root_token_ids = query_ids.view(num_reqs, self.num_query_per_req)[:, 0]
+        selection_kwargs = {}
+        if self.node_selector is not None:
+            selection_kwargs = dict(
+                node_selector=self.node_selector,
+                selection_context=self._node_selection_context,
+            )
         self.tree = self.tree_builder.build(
             candidate_ids.view(lattice_shape),
             logits.view(lattice_shape),
             hidden.view(num_reqs, self.num_speculative_steps, -1),
             root_token_ids,
             self._view_tree_layout(num_reqs),
+            **selection_kwargs,
         )
 
     def _capture_tree_graphs(self) -> None:

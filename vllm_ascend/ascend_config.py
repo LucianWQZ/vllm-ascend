@@ -408,11 +408,14 @@ class TreeSpecConfig:
     candidate_size: Literal[64] = 64
     backend: Literal["megatree", "fixed_binary_bfs"] = "megatree"
     amtb: Literal["OFF", "ON"] = "OFF"
-    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2"] | None = None
+    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2", "fixed_nodes24_v1"] | None = None
     amtb_fixed_budget: Literal[15, 24, 32, 48] | None = None
     amtb_max_budget: Literal[15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
     amtb_live_reclaim: bool = Field(default=False, strict=True)
+    amtb_node_selector: (
+        Literal["native", "history_direct_v1", "conditional_temperature_v1", "conditional_execution_identity_v1"] | None
+    ) = None
     # A profile is specific to its measured data contract. This identity is
     # not a claim that natural-task numerical correctness has been qualified.
     amtb_workload_scope: Literal[
@@ -426,6 +429,22 @@ class TreeSpecConfig:
     ] = "csv-columnmap-v1"
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
+        from vllm_ascend.worker.v2.spec_decode.tree.node_profile import (
+            FIXED_NODE_PROFILE,
+            resolve_node_selector,
+            validate_fixed_node_profile,
+        )
+
+        node_only = self.amtb_profile == FIXED_NODE_PROFILE
+        node_selector = resolve_node_selector(self)
+        if node_only:
+            validate_fixed_node_profile(self)
+        if not node_only and node_selector != "native":
+            raise ValueError("History node selection requires fixed_nodes24_v1 with C24/N24")
+        if node_selector != "native" and vllm_config.cache_config.kv_cache_memory_bytes is not None:
+            raise ValueError(
+                "History node selection currently requires memory-utilization planning, not explicit KV bytes"
+            )
         if getattr(self, "backend", "megatree") != "megatree":
             from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import tree_backend
 
@@ -489,7 +508,7 @@ class TreeSpecConfig:
         if self.amtb_profile is not None:
             scheduler = vllm_config.scheduler_config
             cache = vllm_config.cache_config
-            if self.budget not in (15, 24, 32, 48) or (self.amtb == "ON" and self.budget != 48):
+            if not node_only and (self.budget not in (15, 24, 32, 48) or (self.amtb == "ON" and self.budget != 48)):
                 raise ValueError("The finite8 profile requires native C15/C24/C32/C48, or ON with C48")
             if (
                 parallel.tensor_parallel_size != 2
@@ -507,7 +526,7 @@ class TreeSpecConfig:
                 or cache.enable_prefix_caching
             ):
                 raise ValueError(
-                    "Tree profiles require TP2, eager, synchronous isolated prefills, "
+                    "Tree profiles require TP2, eager, synchronous execution, "
                     "max_model_len=2048, no prefix caching, and max_num_seqs=8 for finite8 or 1..8 for continuous"
                 )
             if vllm_config.kv_transfer_config is not None or vllm_config.ec_transfer_config is not None:

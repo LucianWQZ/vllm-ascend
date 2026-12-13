@@ -12,6 +12,7 @@ from vllm.v1.spec_decode.metrics import SpecDecodingStats
 from vllm_ascend.ascend_config import get_tree_spec_config
 from vllm_ascend.core.amtb_reservation import AdaptiveTreeReservation
 from vllm_ascend.core.tree_prefill import PROFILE, execute_once, require, validate_native_controls, validate_scope
+from vllm_ascend.worker.v2.spec_decode.tree.node_profile import FIXED_NODE_PROFILE, validate_fixed_node_profile
 from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
 
 logger = init_logger("vllm." + __name__)
@@ -53,6 +54,29 @@ class TreeScheduler(Scheduler):
         require(mode in ("OFF", "ON"), "Unknown AMTB mode")
         if profile is None:
             require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
+            return
+        if profile == FIXED_NODE_PROFILE:
+            validate_fixed_node_profile(config)
+            # Budget selection is disabled: retain the original allocator and
+            # native mixed-prefill schedule. No finite/continuous lifecycle
+            # flags, admission reservation or waiting downgrade are installed.
+            allocate = self.kv_cache_manager.allocate_slots
+            require(
+                getattr(allocate, "__func__", None) is type(self.kv_cache_manager).allocate_slots
+                and "allocate_slots" not in vars(self.kv_cache_manager),
+                "Fixed-node selection requires the original native allocator",
+            )
+            self._fixed_node_lifecycle = dict(
+                profile=profile,
+                physical_capacity=self.tree_budget,
+                budget_controller=None,
+                reservation=None,
+                native_prefill=True,
+                allocator_class=type(self.kv_cache_manager).__name__,
+                allocator_source=allocate.__func__.__code__.co_filename,
+                allocator_instance_override=False,
+            )
+            logger.info("AMTB fixed-node native lifecycle: %s", self._fixed_node_lifecycle)
             return
         require(profile in (PROFILE, "continuous_v2"), "Unsupported tree lifecycle profile")
         self._tree_continuous_profile = profile == "continuous_v2"
