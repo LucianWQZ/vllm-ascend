@@ -4,8 +4,8 @@
 
 Supply the model, draft model, official GSM train JSONL, and a fresh output
 directory. No answer, private tensor capture, reference output, worker numerical
-installer, or callable RPC is used. This is a correctness reference with paid
-SDK16 projection/norm and per-query QS1 attention costs, not a speed benchmark.
+installer, or callable RPC is used. This correctness reference pays the selected
+projection, norm and attention costs; it is not a speed benchmark.
 """
 
 import argparse
@@ -19,6 +19,7 @@ from pathlib import Path
 MODE = "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4"
 CANDIDATE_MODE = "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5"
 BATCHED_MODE = "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6"
+M16_BATCHED_MODE = "qwen3_5_fixed16_norm16_q1b16kv128_v7"
 FIELDS = ("input_token_ids", "output_token_ids", "text", "finished", "finish_reason", "stop_reason")
 
 
@@ -69,11 +70,11 @@ def configuration(args, role, directory):
 
 
 def check_binding(rows, role, mode=MODE):
-    assert mode in (MODE, CANDIDATE_MODE, BATCHED_MODE)
+    assert mode in (MODE, CANDIDATE_MODE, BATCHED_MODE, M16_BATCHED_MODE)
     assert len(rows) == 2 and {row["rank"] for row in rows} == {0, 1}
     for row in rows:
         assert row["numerical_version"] == mode and row["status_installs_numerics"] is False
-        if mode == BATCHED_MODE:
+        if mode in (BATCHED_MODE, M16_BATCHED_MODE):
             assert row["common_attention_workspace_reserve_bytes"] == 128 * 1024 * 1024
         assert row["matrix_count"] == row["matrix_keep_nd_count"] == 305
         assert row["decoder_row_tile_counts"] == (
@@ -108,7 +109,9 @@ def main():
     for name in ("model", "draft", "gsm-jsonl", "output"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--indices", nargs="+", type=int, default=[1710, 6145])
-    parser.add_argument("--target-numerics", choices=(MODE, CANDIDATE_MODE, BATCHED_MODE), default=MODE)
+    parser.add_argument(
+        "--target-numerics", choices=(MODE, CANDIDATE_MODE, BATCHED_MODE, M16_BATCHED_MODE), default=MODE
+    )
     parser.add_argument(
         "--selector",
         choices=("common_top64", "native"),

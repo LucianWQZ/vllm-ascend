@@ -666,7 +666,10 @@ class NPUWorker(WorkerBase):
     ) -> int:
         GiB = lambda b: b / GiB_bytes
         self.common_attention_workspace_reserve_bytes = 0
-        if get_ascend_config().target_numerics == "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6":
+        if get_ascend_config().target_numerics in (
+            "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
+            "qwen3_5_fixed16_norm16_q1b16kv128_v7",
+        ):
             self.common_attention_workspace_reserve_bytes = 128 * 1024 * 1024
             available_device_memory_bytes -= self.common_attention_workspace_reserve_bytes
             if available_device_memory_bytes <= 0:
