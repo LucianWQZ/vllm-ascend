@@ -1,0 +1,10 @@
+pr: 9
+entries:
+  - category: config
+    text: >-
+      Added optional request-local history selection of 15 or 24 non-root draft
+      candidates per request for Qwen3.5/DFlash2 MegaTree TP2 eager runs, with
+      matching physical capacity, a public budget frontend and a same-budget
+      raw-score execution control. Selector memory is charged before KV planning.
+      The public frontend checks required custom operator kernels and SoC
+      metadata before loading a model.

@@ -161,6 +161,23 @@ class NPUModelRunner(GPUModelRunner):
     tree_shape: TreeShape | None = None
     tree_commit: "TreeCommitCoordinator | None" = None
 
+    def add_requests(self, scheduler_output: SchedulerOutput) -> None:
+        super().add_requests(scheduler_output)
+        selector = getattr(getattr(self, "speculator", None), "node_selector", None)
+        if selector is not None:
+            for request in scheduler_output.scheduled_new_reqs:
+                selector.on_admitted(
+                    request.req_id,
+                    self.req_states.req_id_to_index[request.req_id],
+                    request.prefill_token_ids[: request.prompt_len],
+                )
+
+    def _remove_request(self, req_id: str) -> bool:
+        selector = getattr(getattr(self, "speculator", None), "node_selector", None)
+        if selector is not None:
+            selector.on_removed(req_id)
+        return super()._remove_request(req_id)
+
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         # Ascend-specific configurations
         self.ascend_config = get_ascend_config()

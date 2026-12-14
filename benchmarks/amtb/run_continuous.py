@@ -4,12 +4,20 @@
 """Continuous CSV replay on the pinned synchronous tree runtime; OFF by default."""
 
 import argparse
+import importlib.util
 import json
 import queue
+import sys
 import time
 from pathlib import Path
 
-import run_columnmap as common
+# Bind the complete package before any third-party module can initialize CANN.
+if "--run" in sys.argv[1:]:
+    from custom_op_runtime import prepare_custom_op_environment
+
+    prepare_custom_op_environment()
+
+import run_columnmap as common  # noqa: E402
 
 
 def load_requests(path):
@@ -349,6 +357,10 @@ def decoding_options(args, config):
     """Keep the auxiliary AR reference genuinely free of drafter/tree state."""
     mode = getattr(args, "target_numerics", "native")
     common_numerics = {} if mode == "native" else {"target_numerics": mode}
+    log_path = getattr(args, "ascend_log_path", None)
+    if log_path is not None:
+        common.require(Path(log_path).is_absolute(), "Ascend log path must be absolute")
+        common_numerics["ascend_log_path"] = log_path
     if args.target_only:
         common.require(
             args.amtb == "OFF"
@@ -426,6 +438,37 @@ def tree_configuration(args):
         amtb=args.amtb,
         amtb_profile=args.amtb_profile if args.amtb == "ON" or common_candidates else None,
     )
+    fixed_nodes = args.amtb_profile in ("fixed_nodes24_v1", "fixed_nodes15_v1")
+    selector = getattr(args, "node_selector", None)
+    if selector is None:
+        selector = "history_direct_v1" if fixed_nodes and args.amtb == "ON" else "native"
+    config["amtb_node_selector"] = selector
+    common.require(
+        not getattr(args, "target_only", False) or (selector == "native" and not fixed_nodes),
+        "Node selection requires a tree target, not target-only",
+    )
+    if selector in ("conditional_execution_identity_v1"):
+        common.require(
+            args.amtb == "ON" and fixed_nodes,
+            "Conditional node execution requires a matching fixed N15/C15 or N24/C24 profile",
+        )
+    if selector == "history_direct_v1" and not fixed_nodes:
+        common.require(False, "History selection requires a matching fixed-node C15/N15 or C24/N24 profile")
+    if fixed_nodes:
+        profile_path = Path(__file__).resolve().parents[2] / "vllm_ascend/worker/v2/spec_decode/tree/node_profile.py"
+        spec = importlib.util.spec_from_file_location("_amtb_fixed_nodes_profile", profile_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # Include actions before validating; unsupported controls fail before load.
+        module.validate_fixed_node_profile(
+            dict(
+                config,
+                amtb_fixed_budget=args.fixed_budget,
+                amtb_max_budget=args.hard_budget_cap,
+                amtb_calibration_profile=args.calibration_profile,
+                amtb_live_reclaim=bool(getattr(args, "live_reclaim", False)),
+            )
+        )
     if backend.experimental:
         caps = backend.capabilities(args.native_budget)
         common.require(
@@ -509,6 +552,14 @@ def execute(args):
         "num_gpu_blocks_override": pool_options.get("num_gpu_blocks_override"),
     }
     decoding = decoding_options(args, config)
+    # Keep each fresh service's writable observability state inside its output.
+    private = dict(
+        runtime_config_path=str(out.resolve() / "observability/config/runtime_config.json"),
+        runtime_report_dir=str(out.resolve() / "observability/report"),
+        runtime_config_hot_reload=False,
+    )
+    decoding["additional_config"].update(private)
+    raw["private_observability"] = private
     raw["deployment_configuration_prepare_s"] = time.perf_counter() - preparation
     cold = time.perf_counter()
     llm = LLM(
@@ -623,6 +674,7 @@ def main(argv=None):
     parser.add_argument("--requests")
     parser.add_argument("--load-plan", help="Calibration list of {label, requests, concurrency, arrivals?}")
     parser.add_argument("--output")
+    parser.add_argument("--ascend-log-path", help="Explicit absolute directory for model process logs")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
     parser.add_argument(
         "--target-numerics",
@@ -653,6 +705,11 @@ def main(argv=None):
         help="OFF reference selector: native defaults, or explicit common-Top64 mechanism control",
     )
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
+    parser.add_argument(
+        "--node-selector",
+        choices=("native", "history_direct_v1", "conditional_execution_identity_v1"),
+        help="Internal node ablation; fixed_nodes15_v1 or fixed_nodes24_v1 ON defaults to history",
+    )
     parser.add_argument(
         "--fixed-budget", type=int, choices=(15, 24, 32, 48), help="Internal continuous-controller ablation"
     )

@@ -207,10 +207,12 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
     from vllm_ascend.ascend_config import get_ascend_config, get_tree_spec_config
 
     tree_config = get_tree_spec_config(config)
+    from .node_profile import resolve_node_selector
+
     return {
         "target": _model_identity(config.model_config),
         "draft": _model_identity(config.speculative_config.draft_model_config),
-        "backend_revision": source_digest(backend_files),
+        "backend_revision": source_digest(backend_files) + ":node-selector=" + resolve_node_selector(tree_config),
         "device_type": torch.npu.get_device_name(device),
         "topology": validate_sio_topology(topology, os.environ.get("ASCEND_RT_VISIBLE_DEVICES", ""), tp),
         "tp": tp,
@@ -218,7 +220,7 @@ def discover_deployment_identity(vllm_config, kv_cache_config, device) -> dict:
         "attention_backend": "ascend-native-fia-gdn",
         "execution_mode": (
             "eager-synchronous-isolated-complete-prefill"
-            if getattr(tree_config, "amtb_profile", None) not in (None, "fixed_nodes24_v1")
+            if getattr(tree_config, "amtb_profile", None) not in (None, "fixed_nodes24_v1", "fixed_nodes15_v1")
             else "eager-synchronous-native-prefill"
         ),
         "runtime_versions": {
