@@ -292,16 +292,17 @@ def _setup_file_logging(log_dir: str | None = None) -> None:
     _file_logging_configured = True
 
 
-def configure_ascend_file_logging() -> None:
+def configure_ascend_file_logging(log_dir: str | None = None) -> None:
     global _file_logging_configured, _file_handler
-    log_dir = _LOG_DIR
-    try:
-        from vllm_ascend.ascend_config import get_ascend_config
+    if log_dir is None:
+        log_dir = _LOG_DIR
+        try:
+            from vllm_ascend.ascend_config import get_ascend_config
 
-        ascend_config = get_ascend_config()
-        log_dir = ascend_config.ascend_log_path
-    except Exception:
-        pass
+            ascend_config = get_ascend_config()
+            log_dir = ascend_config.ascend_log_path
+        except Exception:
+            pass
     if log_dir != _LOG_DIR:
         vllm_logger = logging.getLogger("vllm")
         ascend_logger = logging.getLogger("vllm_ascend")
