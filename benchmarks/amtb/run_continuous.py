@@ -445,7 +445,9 @@ def tree_configuration(args):
         )
         if args.fixed_budget is not None:
             caps.plan(args.fixed_budget)
-    small = config["amtb_profile"] == "continuous_c15_7_15_top32_v1"
+    small = config["amtb_profile"] in ("continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2")
+    if config["amtb_profile"] == "continuous_c15_start15_pack64_v2":
+        common.require(args.hard_budget_cap in (None, 15), "Packed C15 startup15 requires hard cap15")
     if small:
         common.require(
             args.amtb == "ON"

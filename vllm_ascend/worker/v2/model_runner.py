@@ -1171,6 +1171,7 @@ class NPUModelRunner(GPUModelRunner):
             if controller is not None and self.speculator.tree_config.amtb_profile in (
                 "continuous_v2",
                 "continuous_c15_7_15_top32_v1",
+                "continuous_c15_start15_pack64_v2",
             ):
                 controller.observe_consumed(input_batch)
 

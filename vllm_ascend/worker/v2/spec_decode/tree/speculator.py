@@ -16,6 +16,7 @@ from vllm_ascend.worker.v2.spec_decode.dflash.speculator import (
 from vllm_ascend.worker.v2.spec_decode.tree.adaptive_budget import (
     CONTINUOUS_C15_PROFILE,
     CONTINUOUS_PROFILES,
+    PACKED_C15_PROFILE,
     AdaptiveTreeBudget,
     ContinuousTreeBudget,
 )
@@ -55,6 +56,8 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         )
         self.adaptive_budget = None
         initial_budget = 7 if tree_cfg.amtb_profile == CONTINUOUS_C15_PROFILE else 15
+        if tree_cfg.amtb_profile == PACKED_C15_PROFILE:
+            initial_budget = 15
         if tree_cfg.amtb == "ON":
             self.adaptive_budget = (
                 ContinuousTreeBudget(

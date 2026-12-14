@@ -408,7 +408,10 @@ class TreeSpecConfig:
     candidate_size: Literal[64] = 64
     backend: Literal["megatree", "fixed_binary_bfs"] = "megatree"
     amtb: Literal["OFF", "ON"] = "OFF"
-    amtb_profile: Literal["finite8_15_32_v1", "continuous_v2", "continuous_c15_7_15_top32_v1"] | None = None
+    amtb_profile: (
+        Literal["finite8_15_32_v1", "continuous_v2", "continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2"]
+        | None
+    ) = None
     amtb_fixed_budget: Literal[7, 15, 24, 32, 48] | None = None
     amtb_max_budget: Literal[7, 15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
@@ -426,7 +429,9 @@ class TreeSpecConfig:
     ] = "csv-columnmap-v1"
 
     def validate_runtime(self, vllm_config: VllmConfig) -> None:
-        small = self.amtb_profile == "continuous_c15_7_15_top32_v1"
+        small = self.amtb_profile in ("continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2")
+        if self.amtb_profile == "continuous_c15_start15_pack64_v2" and self.amtb_max_budget not in (None, 15):
+            raise ValueError("Packed C15 startup15 requires a hard budget cap of15")
         if small and (
             self.amtb != "ON"
             or self.backend != "megatree"
@@ -438,7 +443,7 @@ class TreeSpecConfig:
             raise ValueError("Small profile requires ON MegaTree C15, legal7/15 and no live reclaim")
         if not small and 7 in (self.amtb_fixed_budget, self.amtb_max_budget):
             raise ValueError("N7 control actions require the explicit small C15 profile")
-        continuous_profiles = ("continuous_v2", "continuous_c15_7_15_top32_v1")
+        continuous_profiles = ("continuous_v2", "continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2")
         if getattr(self, "backend", "megatree") != "megatree":
             from vllm_ascend.worker.v2.spec_decode.tree.calibration_profile import tree_backend
 

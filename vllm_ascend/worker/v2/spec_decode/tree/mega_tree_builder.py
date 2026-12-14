@@ -29,7 +29,8 @@ class DFlash2MegaTreeBuilder:
             common_child_topk != 32
             or common_top64
             or capabilities is None
-            or capabilities.backend != "dflash2-megatree-top32-c15-7-15-v1"
+            or capabilities.backend
+            not in ("dflash2-megatree-top32-c15-7-15-v1", "dflash2-megatree-top32-c15-start15-pack64-v2")
             or capabilities.child_topk != 32
         ):
             raise ValueError("Explicit common Top32 requires the small C15 capability")

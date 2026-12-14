@@ -19,7 +19,9 @@ MAX_WIDE_OWNERS = 4
 STORAGE_CAPACITY = 48
 CONTINUOUS_PROFILE = "continuous_v2"
 CONTINUOUS_C15_PROFILE = "continuous_c15_7_15_top32_v1"
-CONTINUOUS_PROFILES = (CONTINUOUS_PROFILE, CONTINUOUS_C15_PROFILE)
+PACKED_C15_PROFILE = "continuous_c15_start15_pack64_v2"
+SMALL_C15_PROFILES = (CONTINUOUS_C15_PROFILE, PACKED_C15_PROFILE)
+CONTINUOUS_PROFILES = (CONTINUOUS_PROFILE, *SMALL_C15_PROFILES)
 CONTINUOUS_BUDGETS = (15, 24, 32, 48)
 CONTINUOUS_UPSHIFT_CONFIRMATIONS = 2
 
@@ -205,22 +207,24 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         super().__init__()
         if lifecycle_profile not in CONTINUOUS_PROFILES:
             raise ValueError("Unknown continuous lifecycle profile")
-        small = lifecycle_profile == CONTINUOUS_C15_PROFILE
+        small = lifecycle_profile in SMALL_C15_PROFILES
+        packed = lifecycle_profile == PACKED_C15_PROFILE
         self.initial_budget = initial_budget
         self.storage_capacity = 15 if small else STORAGE_CAPACITY
         if small and (
             capabilities is None
             or capabilities.budgets != (7, 15)
-            or capabilities.backend != "dflash2-megatree-top32-c15-7-15-v1"
+            or capabilities.backend
+            != ("dflash2-megatree-top32-c15-start15-pack64-v2" if packed else "dflash2-megatree-top32-c15-7-15-v1")
             or capabilities.child_topk != 32
             or capabilities.candidate_pool != 64
             or capabilities.horizon != 15
             or capabilities.max_requests != 8
         ):
             raise ValueError("Small C15 requires its explicit 7/15 Top32 capability")
-        expected_initial = min(capabilities.budgets) if small else NARROW_BUDGET
+        expected_initial = 15 if packed else (min(capabilities.budgets) if small else NARROW_BUDGET)
         if type(initial_budget) is not int or initial_budget != expected_initial:
-            raise ValueError("Startup budget must match the explicit lifecycle minimum")
+            raise ValueError("Startup budget must match the explicit lifecycle contract")
         if type(max_requests) is not int or not 1 <= max_requests <= COHORT_SIZE:
             raise ValueError("Continuous max requests must be in 1..8")
         self.max_requests = max_requests
@@ -247,6 +251,7 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         self.capacity_fallbacks = 0
         self.draft_capacity_limited = False
         self.upshift_holds = self.confirmed_upshifts = 0
+        self.high_load_holds = self.confirmed_downshifts = self.confirmed_default_restores = 0
         self.admission_pressure_proposals = self.ordinary_waiting_proposals = 0
         self._calibrated_budget = self.initial_budget
         self._upshift_signature = None
@@ -379,7 +384,12 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
                 )
         self._require(budget is not None, "No legal resident budget remains; restart this worker")
         if self.profile is not None and getattr(self.profile, "online_policy", None) is not None:
-            if budget > self.profile.online_policy.anchor_budget and budget != self._calibrated_budget:
+            policy = self.profile.online_policy
+            if hasattr(policy, "small_budget"):
+                if budget != self._calibrated_budget:
+                    self.confirmed_downshifts += int(budget == policy.small_budget)
+                    self.confirmed_default_restores += int(budget == policy.default_budget)
+            elif budget > policy.anchor_budget and budget != self._calibrated_budget:
                 self.confirmed_upshifts += 1
             self._calibrated_budget = budget
         self.admission_pressure_proposals += int(not prefill and admission_pressure is True)
@@ -512,6 +522,27 @@ class ContinuousTreeBudget(AdaptiveTreeBudget):
         Target row count, accepted path or arrival plan enters this rule.
         """
         policy = self.profile.online_policy
+        if hasattr(policy, "small_budget"):
+            # Ordinary waiting alone does not imply admission/pool pressure.
+            # Only current proposal identities are observed; next Target R
+            # and current unfinished acceptance are unavailable here.
+            high = (
+                not prefill
+                and len(request_ids) >= policy.minimum_requests
+                and pressure is False
+                and getattr(batch, "seq_lens_host_exact", None) is True
+            )
+            signature = tuple((req, *self._request_generations[req]) for req in request_ids) if high else None
+            self._online_observations = (
+                self._online_observations + 1 if high and signature == self._online_signature else int(high)
+            )
+            self._online_signature = signature
+            if prefill:
+                return self.initial_budget
+            if high and self._online_observations >= policy.minimum_observations:
+                return policy.small_budget
+            self.high_load_holds += int(high)
+            return policy.default_budget
         safe = (
             not prefill
             and len(request_ids) == 1

@@ -55,21 +55,26 @@ class TreeScheduler(Scheduler):
             require(mode == "OFF", "AMTB ON requires an explicit finite8 profile")
             return
         require(
-            profile in (PROFILE, "continuous_v2", "continuous_c15_7_15_top32_v1"), "Unsupported tree lifecycle profile"
+            profile in (PROFILE, "continuous_v2", "continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2"),
+            "Unsupported tree lifecycle profile",
         )
-        self._tree_continuous_profile = profile in ("continuous_v2", "continuous_c15_7_15_top32_v1")
+        self._tree_continuous_profile = profile in (
+            "continuous_v2",
+            "continuous_c15_7_15_top32_v1",
+            "continuous_c15_start15_pack64_v2",
+        )
         self._tree_finite_profile = True
         validate_native_controls(self)
         validate_scope(self)
         if mode == "ON":
-            small = profile == "continuous_c15_7_15_top32_v1"
+            small = profile in ("continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2")
             require(self.tree_budget == (15 if small else 48), "Adaptive lifecycle differs from native storage")
             self._amtb_reservation = (
                 AdaptiveTreeReservation(
                     self.kv_cache_manager,
                     continuous=True,
                     physical_capacity=self.tree_budget,
-                    initial_budget=7 if small else 15,
+                    initial_budget=7 if profile == "continuous_c15_7_15_top32_v1" else 15,
                     lifecycle_profile=profile,
                 )
                 if self._tree_continuous_profile

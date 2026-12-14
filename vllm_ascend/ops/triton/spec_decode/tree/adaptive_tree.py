@@ -324,7 +324,10 @@ def _validate_inputs(ids, values, slots, layout, budget, *, allow_continuous_bud
         raise ValueError("AMTB requires an H15/Pool64 proposal with 1..8 requests")
     rows = ids.shape[0]
     capacity = layout.tokens.shape[1]
-    small = capabilities is not None and getattr(capabilities, "backend", None) == "dflash2-megatree-top32-c15-7-15-v1"
+    small = capabilities is not None and getattr(capabilities, "backend", None) in (
+        "dflash2-megatree-top32-c15-7-15-v1",
+        "dflash2-megatree-top32-c15-start15-pack64-v2",
+    )
     if small and (
         not allow_continuous_budget
         or budget not in (7, 15)

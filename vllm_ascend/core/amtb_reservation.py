@@ -120,15 +120,16 @@ class AdaptiveTreeReservation:
         physical_capacity: int = PHYSICAL_CAPACITY,
         lifecycle_profile: str | None = None,
     ) -> None:
-        small = lifecycle_profile == "continuous_c15_7_15_top32_v1"
+        small = lifecycle_profile in ("continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2")
         _require(
-            lifecycle_profile in (None, "continuous_v2", "continuous_c15_7_15_top32_v1"),
+            lifecycle_profile
+            in (None, "continuous_v2", "continuous_c15_7_15_top32_v1", "continuous_c15_start15_pack64_v2"),
             "Unsupported reservation lifecycle profile",
         )
         _require(
             type(continuous) is bool
             and type(initial_budget) is int
-            and initial_budget == (7 if small else NARROW_BUDGET),
+            and initial_budget == (7 if lifecycle_profile == "continuous_c15_7_15_top32_v1" else NARROW_BUDGET),
             "Unsupported continuous startup budget",
         )
         _require(

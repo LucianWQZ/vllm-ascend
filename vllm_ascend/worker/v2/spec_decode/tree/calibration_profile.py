@@ -18,8 +18,12 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 ONLINE_SCHEMA_VERSION = 2
+PACKED_SCHEMA_VERSION = 3
 SMALL_C15_PROFILE = "continuous_c15_7_15_top32_v1"
 SMALL_C15_BACKEND = "dflash2-megatree-top32-c15-7-15-v1"
+PACKED_C15_PROFILE = "continuous_c15_start15_pack64_v2"
+PACKED_C15_BACKEND = "dflash2-megatree-top32-c15-start15-pack64-v2"
+SMALL_C15_PROFILES = (SMALL_C15_PROFILE, PACKED_C15_PROFILE)
 IDENTITY_FIELDS = frozenset(
     (
         "target",
@@ -120,10 +124,11 @@ class TreeBackend:
     builder_class: str = ""
 
     def capabilities(self, storage_capacity: int, *, lifecycle_profile: str | None = None) -> BackendCapabilities:
-        if lifecycle_profile == SMALL_C15_PROFILE:
+        if lifecycle_profile in SMALL_C15_PROFILES:
             if self.name != "megatree" or type(storage_capacity) is not int or storage_capacity != 15:
                 raise ValueError("The explicit small continuous profile requires MegaTree C15")
-            return BackendCapabilities(SMALL_C15_BACKEND, (7, 15), 15, 15, 64, 32, 8)
+            backend = PACKED_C15_BACKEND if lifecycle_profile == PACKED_C15_PROFILE else SMALL_C15_BACKEND
+            return BackendCapabilities(backend, (7, 15), 15, 15, 64, 32, 8)
         if self.name == "megatree" and type(storage_capacity) is int and storage_capacity == 7:
             if lifecycle_profile is not None:
                 raise ValueError("Native C7 requires no adaptive lifecycle profile")
@@ -282,6 +287,20 @@ class OnlineBudgetPolicy:
 
 
 @dataclass(frozen=True)
+class PackedLoadBudgetPolicy:
+    """Default strong preference, with one finite high-load narrowing rule.
+
+    The five-request threshold comes from fixed64 Target projection tiles.
+    Whole-service observations establish action eligibility, not state rewards.
+    """
+
+    default_budget: int
+    small_budget: int
+    minimum_requests: int
+    minimum_observations: int
+
+
+@dataclass(frozen=True)
 class BudgetProfile:
     capabilities: BackendCapabilities
     identity_json: str
@@ -290,7 +309,7 @@ class BudgetProfile:
     rules: tuple[BudgetRule, ...]
     measured_budgets: tuple[int, ...]
     selection_basis: str
-    online_policy: OnlineBudgetPolicy | None = None
+    online_policy: OnlineBudgetPolicy | PackedLoadBudgetPolicy | None = None
 
     def choose(
         self,
@@ -342,7 +361,11 @@ class BudgetProfile:
         if self.online_policy is not None:
             # A stateless lookup cannot authorize generation-bound growth.
             if rows and has_prefill is False:
-                preferred = self.online_policy.anchor_budget
+                preferred = (
+                    self.online_policy.default_budget
+                    if isinstance(self.online_policy, PackedLoadBudgetPolicy)
+                    else self.online_policy.anchor_budget
+                )
         elif rows and has_prefill is False and max_context is not None:
             for rule in self.rules:
                 if rule.band.matches(rows, max_context, waiting_prefills):
@@ -360,7 +383,13 @@ class BudgetProfile:
 
     def to_dict(self) -> dict:
         result = {
-            "schema_version": SCHEMA_VERSION if self.online_policy is None else ONLINE_SCHEMA_VERSION,
+            "schema_version": (
+                SCHEMA_VERSION
+                if self.online_policy is None
+                else PACKED_SCHEMA_VERSION
+                if isinstance(self.online_policy, PackedLoadBudgetPolicy)
+                else ONLINE_SCHEMA_VERSION
+            ),
             "identity": json.loads(self.identity_json),
             "capabilities": asdict(self.capabilities),
             "fallback_budget": self.fallback_budget,
@@ -392,10 +421,10 @@ class BudgetProfile:
         if not isinstance(data, dict) or not required <= set(data):
             raise ValueError("Incomplete calibration profile")
         version = data["schema_version"]
-        if type(version) is not int or version not in (SCHEMA_VERSION, ONLINE_SCHEMA_VERSION):
+        if type(version) is not int or version not in (SCHEMA_VERSION, ONLINE_SCHEMA_VERSION, PACKED_SCHEMA_VERSION):
             raise ValueError("Unsupported calibration profile version")
-        if (version == ONLINE_SCHEMA_VERSION) != (data.get("online_policy") is not None):
-            raise ValueError("Online budget policy requires explicit schema version 2")
+        if (version in (ONLINE_SCHEMA_VERSION, PACKED_SCHEMA_VERSION)) != (data.get("online_policy") is not None):
+            raise ValueError("Online budget policy requires its explicit schema version")
         if data.get("waiting_decode_budget") is not None:
             raise ValueError("Unsupported waiting-decode policy in this public profile")
         if _identity_json(data["identity"]) != _identity_json(identity):
@@ -414,7 +443,13 @@ class BudgetProfile:
                 rules,
                 tuple(data["measured_budgets"]),
                 data["selection_basis"],
-                None if version == SCHEMA_VERSION else OnlineBudgetPolicy(**data["online_policy"]),
+                None
+                if version == SCHEMA_VERSION
+                else (
+                    PackedLoadBudgetPolicy(**data["online_policy"])
+                    if version == PACKED_SCHEMA_VERSION
+                    else OnlineBudgetPolicy(**data["online_policy"])
+                ),
             )
         except (KeyError, TypeError) as error:
             raise ValueError("Malformed calibration profile") from error
@@ -464,11 +499,20 @@ def _validate_profile(profile: BudgetProfile) -> None:
         if profile.fallback_budget != 7 or identity["resource_limits"].get("live_reclaim_enabled", False):
             raise ValueError("Small C15 requires fallback7 and no live reclaim")
         if profile.online_policy is not None and (
-            profile.online_policy.anchor_budget,
-            profile.online_policy.upshift_budget,
-            profile.online_policy.minimum_observations,
-        ) != (7, 15, 2):
+            not isinstance(profile.online_policy, OnlineBudgetPolicy)
+            or (
+                profile.online_policy.anchor_budget,
+                profile.online_policy.upshift_budget,
+                profile.online_policy.minimum_observations,
+            )
+            != (7, 15, 2)
+        ):
             raise ValueError("Small C15 v1 permits only the explicit safe R1 7-to-15 policy")
+    if caps.backend == PACKED_C15_BACKEND:
+        if profile.fallback_budget != 15 or identity["resource_limits"].get("live_reclaim_enabled", False):
+            raise ValueError("Packed C15 requires fallback15 and no live reclaim")
+        if profile.online_policy is not None and profile.online_policy != PackedLoadBudgetPolicy(15, 7, 5, 2):
+            raise ValueError("Packed C15 v2 permits only default15 and stable high-load7 at R>=5")
     if profile.limits != _resource_limits(identity):
         raise ValueError("Cached limits differ from the deployment identity")
     if profile.selection_basis not in ("complete-service-calibration", "cost-only-conservative"):
@@ -485,18 +529,27 @@ def _validate_profile(profile: BudgetProfile) -> None:
         raise ValueError("Fallback and rules need calibration evidence")
     policy = profile.online_policy
     if policy is not None:
-        if caps.backend != SMALL_C15_BACKEND:
-            raise ValueError("Online schema2 is restricted to the explicit small C15 backend")
-        if not isinstance(policy, OnlineBudgetPolicy):
+        packed = isinstance(policy, PackedLoadBudgetPolicy)
+        if caps.backend != (PACKED_C15_BACKEND if packed else SMALL_C15_BACKEND):
+            raise ValueError("Online policy requires its explicit qualified C15 backend")
+        if not isinstance(policy, (OnlineBudgetPolicy, PackedLoadBudgetPolicy)):
             raise ValueError("Online budget policy must use its explicit fields")
-        for name in ("anchor_budget", "upshift_budget", "minimum_observations"):
+        names = (
+            ("default_budget", "small_budget", "minimum_requests", "minimum_observations")
+            if packed
+            else ("anchor_budget", "upshift_budget", "minimum_observations")
+        )
+        for name in names:
             _positive_int(getattr(policy, name), name)
         if policy.minimum_observations > 64:
             raise ValueError("Online observation count must be in 1..64")
+        actions = (
+            {policy.default_budget, policy.small_budget} if packed else {policy.anchor_budget, policy.upshift_budget}
+        )
         if (
-            policy.anchor_budget > policy.upshift_budget
-            or not {policy.anchor_budget, policy.upshift_budget} <= set(profile.measured_budgets)
-            or policy.upshift_budget > hard_limit
+            not actions <= set(profile.measured_budgets)
+            or max(actions) > hard_limit
+            or (not packed and policy.anchor_budget > policy.upshift_budget)
         ):
             raise ValueError("Online anchor and upshift need legal measured budget evidence")
         if profile.selection_basis != "complete-service-calibration":

@@ -157,3 +157,30 @@ child entries per request (`H15 × Pool64 × Pool64`). Top32 is the sorted
 output width per child stream, rather than the number of draft candidate
 tokens. Selection accepts7 or15 non-root nodes; the root, C15 padding,
 Target rows and initialized GDN storage are reported separately.
+
+
+## Startup15 and the finite high-load variant
+
+`continuous_c15_start15_pack64_v2` retains physical capacity15, horizon15, Pool64 and child TopK32. It starts each new request with15 non-root candidate nodes. Both fixed preferences share this startup rule: fixed7 means7 non-root nodes for later decode proposals, so its first actual tree still has15. A hard cap of7 is rejected for this variant; use a cap of15. The original v1 profile keeps its original startup7 and schema2 behavior.
+
+The new schema3 policy defaults to15. It requests7 only after the same current proposal request/slot generations have been observed twice with at least5 requests, exact host sequence lengths and explicitly absent admission pressure. An ordinary waiting prefill does not block this decode rule. A newly prefilling request uses its independent startup15 rule, and existing resident publications remain unchanged. The original hard capacity check still controls every requested budget. Lowering a tree does not release its retained peak automatically.
+
+A public collector plan selects this variant with the following fields, alongside the same complete model, input, resource and load declarations required above:
+
+```json
+{
+  "lifecycle_profile": "continuous_c15_start15_pack64_v2",
+  "storage_capacity": 15,
+  "budgets": [7, 15],
+  "fallback_budget": 15,
+  "hard_budget_cap": 15,
+  "online_policy": {
+    "default_budget": 15,
+    "small_budget": 7,
+    "minimum_requests": 5,
+    "minimum_observations": 2
+  }
+}
+```
+
+The collector creates and validates a fresh source-bound profile using both complete-cost fixed preferences. Whole-service timings qualify the actions; they do not become instantaneous request-count rewards. Run with the generated calibration profile, `--amtb ON --amtb-profile continuous_c15_start15_pack64_v2`; the public runner needs no private profile editor. Startup optimization is shared engineering, and dynamic benefit requires a separate complete-service comparison with the matching strong fixed references. This source addition alone does not establish NPU correctness or performance.

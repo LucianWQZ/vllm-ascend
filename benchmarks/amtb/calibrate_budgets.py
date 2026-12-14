@@ -40,7 +40,11 @@ def with_online_policy(module, profile, policy):
     result = replace(
         profile,
         rules=tuple(module.BudgetRule(rule.band, profile.fallback_budget) for rule in profile.rules),
-        online_policy=module.OnlineBudgetPolicy(**policy),
+        online_policy=(
+            module.PackedLoadBudgetPolicy(**policy)
+            if "default_budget" in policy
+            else module.OnlineBudgetPolicy(**policy)
+        ),
     )
     # Round-trip through the same fail-closed deployment validator.
     return module.BudgetProfile.from_dict(result.to_dict(), json.loads(result.identity_json), result.capabilities)

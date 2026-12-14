@@ -239,10 +239,12 @@ def collect(args):
     require(type(live_reclaim) is bool, "live_reclaim must be a bool")
     require(not live_reclaim or backend.name == "megatree", "Live reclaim calibration requires MegaTree")
     lifecycle_profile = plan.get("lifecycle_profile", "continuous_v2")
-    require(lifecycle_profile in ("continuous_v2", module.SMALL_C15_PROFILE), "Unsupported calibration lifecycle")
-    capacity = plan.get("storage_capacity", 15 if lifecycle_profile == module.SMALL_C15_PROFILE else 48)
+    require(lifecycle_profile in ("continuous_v2", *module.SMALL_C15_PROFILES), "Unsupported calibration lifecycle")
+    small = lifecycle_profile in module.SMALL_C15_PROFILES
+    packed = lifecycle_profile == module.PACKED_C15_PROFILE
+    capacity = plan.get("storage_capacity", 15 if small else 48)
     require(
-        type(capacity) is int and capacity == (15 if lifecycle_profile == module.SMALL_C15_PROFILE else 48),
+        type(capacity) is int and capacity == (15 if small else 48),
         "Calibration physical capacity differs from its explicit lifecycle",
     )
     require(not live_reclaim or capacity == 48, "Small C15 does not support live reclaim")
@@ -274,33 +276,33 @@ def collect(args):
     require(budgets and len(budgets) == len(set(budgets)), "Unique calibration candidates required")
     reference_budget = plan.get("reference_budget", capacity)
     hard_budget_cap = plan.get("hard_budget_cap", capacity)
+    require(not packed or hard_budget_cap == 15, "Packed C15 startup15 requires hard cap15")
     for budget in (*budgets, plan["fallback_budget"]):
         caps.plan(budget)
     native_caps = module.tree_backend().capabilities(7 if reference_budget == 7 else 48)
     native_caps.plan(reference_budget)
-    (caps if lifecycle_profile == module.SMALL_C15_PROFILE else native_caps).plan(hard_budget_cap)
+    (caps if small else native_caps).plan(hard_budget_cap)
     require(
         all(budget <= hard_budget_cap for budget in (*budgets, plan["fallback_budget"], reference_budget)),
         "Candidates, fallback and reference_budget must not exceed hard_budget_cap; set reference_budget explicitly",
     )
     require(plan["fallback_budget"] in budgets, "Known conservative fallback must be measured")
-    if lifecycle_profile == module.SMALL_C15_PROFILE:
-        require(plan["fallback_budget"] == 7, "Small C15 calibration requires fallback7")
+    if small:
+        require(plan["fallback_budget"] == (15 if packed else 7), "C15 fallback differs from its explicit lifecycle")
     online_policy = plan.get("online_policy")
     if online_policy is not None:
-        require(
-            lifecycle_profile == module.SMALL_C15_PROFILE
-            and online_policy
-            == {
-                "anchor_budget": 7,
-                "upshift_budget": 15,
-                "minimum_observations": 2,
-            },
-            "Online calibration requires the explicit C15 7/15/2 policy",
+        expected_policy = (
+            {"default_budget": 15, "small_budget": 7, "minimum_requests": 5, "minimum_observations": 2}
+            if packed
+            else {"anchor_budget": 7, "upshift_budget": 15, "minimum_observations": 2}
         )
         require(
-            set(budgets) == {7, 15} and plan["fallback_budget"] == 7,
-            "Both C15 online actions and fallback7 must be measured",
+            small and online_policy == expected_policy,
+            "Online calibration requires the explicit policy for its C15 lifecycle",
+        )
+        require(
+            set(budgets) == {7, 15} and plan["fallback_budget"] == (15 if packed else 7),
+            "Both C15 online actions and its explicit fallback must be measured",
         )
     # Every fixed candidate uses the declared physical C. A narrower reference can
     # have a larger natural pool that is not safe for that physical layout.
