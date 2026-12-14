@@ -448,6 +448,8 @@ def collect(args):
                 "--timeout",
                 str(min(plan.get("service_timeout", 600), remaining)),
             ]
+            if plan.get("ascend_log_path") is not None:
+                argv.extend(("--ascend-log-path", str(plan["ascend_log_path"])))
             if warmup_path is not None:
                 argv.extend(("--warmup-file", str(warmup_path)))
             if budget is not None:

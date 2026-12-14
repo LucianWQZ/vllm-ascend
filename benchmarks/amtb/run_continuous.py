@@ -360,6 +360,10 @@ def decoding_options(args, config):
     """Keep the auxiliary AR reference genuinely free of drafter/tree state."""
     mode = getattr(args, "target_numerics", "native")
     common_numerics = {} if mode == "native" else {"target_numerics": mode}
+    log_path = getattr(args, "ascend_log_path", None)
+    if log_path is not None:
+        common.require(Path(log_path).is_absolute(), "Ascend log path must be absolute")
+        common_numerics["ascend_log_path"] = log_path
     if args.target_only:
         common.require(
             args.amtb == "OFF"
@@ -653,6 +657,7 @@ def main(argv=None):
     parser.add_argument("--requests")
     parser.add_argument("--load-plan", help="Calibration list of {label, requests, concurrency, arrivals?}")
     parser.add_argument("--output")
+    parser.add_argument("--ascend-log-path", help="Explicit absolute directory for model process logs")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
     parser.add_argument(
         "--target-numerics",
