@@ -193,6 +193,62 @@ class TestPackedC15Budget(unittest.TestCase):
             with self.assertRaises(ValueError):
                 namespace["_validate_inputs"](ids, values, slots, layout, 7, allow_continuous_budget=True)
 
+    def test_actual_load_model_selects_top32_for_both_small_c15_profiles(self):
+        path = TREE / "speculator.py"
+        cls = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef))
+        method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "load_model")
+
+        class Base:
+            def load_model(self, target_model):
+                self.model = target_model
+
+        captures = []
+
+        def builder(model, **kwargs):
+            captures.append((model, kwargs))
+            return SimpleNamespace(**kwargs)
+
+        namespace = {
+            "_Base": Base,
+            "DFlash2MegaTreeBuilder": builder,
+            "CONTINUOUS_C15_PROFILE": C.SMALL_C15_PROFILE,
+            "PACKED_C15_PROFILE": C.PACKED_C15_PROFILE,
+        }
+        tree = ast.Module(
+            body=[
+                ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+                ast.ClassDef(
+                    name="ActualLoadModel",
+                    bases=[ast.Name(id="_Base", ctx=ast.Load())],
+                    keywords=[],
+                    body=[copy.deepcopy(method)],
+                    decorator_list=[],
+                ),
+            ],
+            type_ignores=[],
+        )
+        exec(compile(ast.fix_missing_locations(tree), str(path), "exec"), namespace)
+        for name in (C.SMALL_C15_PROFILE, C.PACKED_C15_PROFILE, B.CONTINUOUS_PROFILE, None):
+            instance = namespace["ActualLoadModel"]()
+            instance.tree_config = SimpleNamespace(amtb_profile=name)
+            instance.backend_capabilities = profile().capabilities
+            instance.adaptive_budget = object()
+            validations = []
+            instance.backend = SimpleNamespace(
+                name="megatree",
+                validate_builder=lambda *args, target=validations, **kwargs: target.append((args, kwargs)),
+            )
+            model = object()
+            instance.load_model(model)
+            actual_model, options = captures[-1]
+            small = name in (C.SMALL_C15_PROFILE, C.PACKED_C15_PROFILE)
+            self.assertIs(actual_model, model)
+            self.assertEqual(options["common_child_topk"], 32 if small else None)
+            self.assertEqual(options["common_top64"], name is not None and not small)
+            self.assertIs(options["capabilities"], instance.backend_capabilities)
+            self.assertIs(options["adaptive_budget"], instance.adaptive_budget)
+            self.assertEqual(len(validations), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

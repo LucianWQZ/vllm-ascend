@@ -169,8 +169,10 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
             self.tree_builder = DFlash2MegaTreeBuilder(
                 self.model,
                 common_top64=self.tree_config.amtb_profile is not None
-                and self.tree_config.amtb_profile != CONTINUOUS_C15_PROFILE,
-                common_child_topk=32 if self.tree_config.amtb_profile == CONTINUOUS_C15_PROFILE else None,
+                and self.tree_config.amtb_profile not in (CONTINUOUS_C15_PROFILE, PACKED_C15_PROFILE),
+                common_child_topk=32
+                if self.tree_config.amtb_profile in (CONTINUOUS_C15_PROFILE, PACKED_C15_PROFILE)
+                else None,
                 adaptive_budget=self.adaptive_budget,
                 capabilities=self.backend_capabilities,
             )
