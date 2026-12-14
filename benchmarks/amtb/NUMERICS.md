@@ -209,3 +209,53 @@ reported separately when available. CPU tests exercise actual packing,
 mixed tree/prefill visibility, request isolation, dummy exclusion, bounded
 prefix streaming and memory deduction with an SDK spy; they do not run
 Ascend arithmetic.
+
+## Optional fixed16 common reference and two-family BMM execution
+
+`qwen3_5_fixed16_norm16_q1b16kv128_v7` selects fixed 16-row decoder
+projections and output-head calls. It retains v6's 16-row normalization and
+per-request batched one-query attention with 128-row KV buckets. The supported
+configuration remains the supported Qwen3.5 implementation geometry, BF16 ND
+weights, TP2 and eager execution; unsupported configurations fail validation.
+The default numerical mode remains `native`. Existing v6 selection is unchanged.
+
+The separate opt-in `target_linear_execution=bmm16_two_families_v1` requires
+v7. It batches canonical 16-row tiles for the two decoder weight shapes
+`(48, 5120)` and `(5120, 3072)` when the flattened input has 32 through 128
+rows and no bias. Other row counts and biased calls retain the fixed-row path.
+Binding requires exactly 112 eligible decoder matrices; the other 192 decoder
+matrices and the output head retain fixed16 execution. This is a common Target
+execution option shared by Target-only, fixed-tree and AMTB roles.
+
+For the benchmark entry points, select both options explicitly:
+
+```bash
+python benchmarks/amtb/run_continuous.py \
+  --model "$TARGET_MODEL" --draft "$DRAFT_MODEL" \
+  --requests "$REQUESTS_JSON" --warmup-file "$WARMUP_JSON" \
+  --warmup-requests 2 \
+  --target-numerics qwen3_5_fixed16_norm16_q1b16kv128_v7 \
+  --target-linear-execution bmm16_two_families_v1 \
+  --amtb OFF --native-budget 15 --native-selector native \
+  --concurrency 4 --max-num-seqs 4 --output "$FRESH_OUTPUT" --run
+```
+
+Supply fresh output paths, the supported model and draft, compatible request
+JSON (two warmup requests in this example), a writable log directory and an
+operator-selected TP2 device pair. Use an environment that loads this source
+revision and its matching core dependency. The request files carry their
+output caps. Use a separate invocation with `--target-only --amtb OFF` and a
+fresh output directory for the same-mode Target-only reference. The benchmark
+reproducer also accepts these two options. Direct engine construction uses
+`additional_config` keys `target_numerics` and `target_linear_execution` with
+the same values. Omitting `--run` produces the continuous-run plan.
+
+The v7 mode pays the same additional 128 MiB per-worker deduction before KV
+planning as v6. Padding, allocation, BMM launches, page gathers and retirement
+remain charged to the complete service. No cross-request attention plan,
+controller, history selector or A/B performance result is introduced here.
+Changing the linear primitive requires new complete-output and lifecycle
+qualification on the actual source revision; donor-source checks do not supply
+that qualification. Compare all six output fields, terminal EOS and both TP
+workers' retirement against a fresh same-mode Target-only reference. This
+option alone establishes no service speedup or AMTB gain.

@@ -307,6 +307,7 @@ def common_numerics_status(worker) -> dict:
     mode = get_ascend_config().target_numerics
     methods, formats, dtypes = Counter(), Counter(), Counter()
     decoder_tiles, head_tiles = Counter(), Counter()
+    decoder_execution, head_execution = Counter(), Counter()
     apply_sources, norm_sources, attention_sources = set(), set(), set()
     keep_nd = norm_count = norm_marked = attention_count = attention_marked = 0
     for name, module in model.named_modules():
@@ -320,6 +321,8 @@ def common_numerics_status(worker) -> dict:
             methods[type(method).__name__] += 1
             tiles = head_tiles if name == "language_model.lm_head" else decoder_tiles
             tiles[str(getattr(method, "_target_row_tile", None))] += 1
+            executions = head_execution if name == "language_model.lm_head" else decoder_execution
+            executions[str(getattr(method, "_target_linear_execution", None))] += 1
             formats[str(torch_npu.get_npu_format(weight))] += 1
             dtypes[str(weight.dtype)] += 1
             keep_nd += bool(getattr(module, "skip_weight_nz_conversion", False))
@@ -349,10 +352,13 @@ def common_numerics_status(worker) -> dict:
     return dict(
         rank=worker.rank,
         numerical_version=mode,
+        linear_execution=get_ascend_config().target_linear_execution,
         matrix_count=sum(methods.values()),
         matrix_method_counts=dict(methods),
         decoder_row_tile_counts=dict(decoder_tiles),
         head_row_tile_counts=dict(head_tiles),
+        decoder_execution_counts=dict(decoder_execution),
+        head_execution_counts=dict(head_execution),
         matrix_format_counts=dict(formats),
         matrix_dtype_counts=dict(dtypes),
         matrix_keep_nd_count=keep_nd,

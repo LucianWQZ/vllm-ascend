@@ -114,6 +114,7 @@ class AscendGemmaRMSNorm(GemmaRMSNorm):
                 "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
                 "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
                 "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
+                "qwen3_5_fixed16_norm16_q1b16kv128_v7",
             ):
                 from vllm_ascend.ops.stable_norm_ref import fixed_row_tile_add_rms_norm
 

@@ -349,6 +349,7 @@ def decoding_options(args, config):
     """Keep the auxiliary AR reference genuinely free of drafter/tree state."""
     mode = getattr(args, "target_numerics", "native")
     common_numerics = {} if mode == "native" else {"target_numerics": mode}
+    common_numerics["target_linear_execution"] = getattr(args, "target_linear_execution", "fixed_row_tile")
     if args.target_only:
         common.require(
             args.amtb == "OFF"
@@ -534,7 +535,9 @@ def execute(args):
             binding_start = time.perf_counter()
             bindings = llm.collective_rpc("common_numerics_status", timeout=90)
             role = "AR" if args.target_only else f"TREE{config['budget']}"
-            common.oracle_module("reproduce_gsm_numerics.py").check_binding(bindings, role, args.target_numerics)
+            common.oracle_module("reproduce_gsm_numerics.py").check_binding(
+                bindings, role, args.target_numerics, args.target_linear_execution
+            )
             raw["common_numerics_bindings"] = bindings
             raw["common_numerics_binding_wall_s"] = time.perf_counter() - binding_start
         identity_start = time.perf_counter()
@@ -625,12 +628,16 @@ def main(argv=None):
     parser.add_argument("--output")
     parser.add_argument("--amtb", choices=("OFF", "ON"), default="OFF")
     parser.add_argument(
+        "--target-linear-execution", choices=("fixed_row_tile", "bmm16_two_families_v1"), default="fixed_row_tile"
+    )
+    parser.add_argument(
         "--target-numerics",
         choices=(
             "native",
             "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
             "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
             "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
+            "qwen3_5_fixed16_norm16_q1b16kv128_v7",
         ),
         default="native",
         help="Common Target numerical implementation, shared by OFF and ON",
