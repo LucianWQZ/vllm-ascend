@@ -230,6 +230,7 @@ def collect(args):
             "native",
             "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
             "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+            "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
         ),
         "Unknown common Target numerical implementation",
     )
@@ -237,8 +238,17 @@ def collect(args):
     live_reclaim = plan.get("live_reclaim", False)
     require(type(live_reclaim) is bool, "live_reclaim must be a bool")
     require(not live_reclaim or backend.name == "megatree", "Live reclaim calibration requires MegaTree")
-    caps = backend.capabilities(48)
-    native_caps = module.tree_backend().capabilities(48)
+    lifecycle_profile = plan.get("lifecycle_profile", "continuous_v2")
+    require(lifecycle_profile in ("continuous_v2", *module.SMALL_C15_PROFILES), "Unsupported calibration lifecycle")
+    small = lifecycle_profile in module.SMALL_C15_PROFILES
+    packed = lifecycle_profile == module.PACKED_C15_PROFILE
+    capacity = plan.get("storage_capacity", 15 if small else 48)
+    require(
+        type(capacity) is int and capacity == (15 if small else 48),
+        "Calibration physical capacity differs from its explicit lifecycle",
+    )
+    require(not live_reclaim or capacity == 48, "Small C15 does not support live reclaim")
+    caps = backend.capabilities(capacity, lifecycle_profile=lifecycle_profile)
     require(
         type(plan["context"]) is int and plan["context"] == 2048,
         "The current continuous interface is limited to context2048",
@@ -264,22 +274,41 @@ def collect(args):
     )
     budgets = plan.get("budgets", list(caps.budgets))
     require(budgets and len(budgets) == len(set(budgets)), "Unique calibration candidates required")
-    reference_budget = plan.get("reference_budget", 48)
-    hard_budget_cap = plan.get("hard_budget_cap", 48)
+    reference_budget = plan.get("reference_budget", capacity)
+    hard_budget_cap = plan.get("hard_budget_cap", capacity)
+    require(not packed or hard_budget_cap == 15, "Packed C15 startup15 requires hard cap15")
     for budget in (*budgets, plan["fallback_budget"]):
         caps.plan(budget)
-    for limit in (reference_budget, hard_budget_cap):
-        native_caps.plan(limit)
+    native_caps = module.tree_backend().capabilities(7 if reference_budget == 7 else 48)
+    native_caps.plan(reference_budget)
+    (caps if small else native_caps).plan(hard_budget_cap)
     require(
         all(budget <= hard_budget_cap for budget in (*budgets, plan["fallback_budget"], reference_budget)),
         "Candidates, fallback and reference_budget must not exceed hard_budget_cap; set reference_budget explicitly",
     )
     require(plan["fallback_budget"] in budgets, "Known conservative fallback must be measured")
-    # Every fixed candidate uses physical C48. A narrower native reference can
+    if small:
+        require(plan["fallback_budget"] == (15 if packed else 7), "C15 fallback differs from its explicit lifecycle")
+    online_policy = plan.get("online_policy")
+    if online_policy is not None:
+        expected_policy = (
+            {"default_budget": 15, "small_budget": 7, "minimum_requests": 5, "minimum_observations": 2}
+            if packed
+            else {"anchor_budget": 7, "upshift_budget": 15, "minimum_observations": 2}
+        )
+        require(
+            small and online_policy == expected_policy,
+            "Online calibration requires the explicit policy for its C15 lifecycle",
+        )
+        require(
+            set(budgets) == {7, 15} and plan["fallback_budget"] == (15 if packed else 7),
+            "Both C15 online actions and its explicit fallback must be measured",
+        )
+    # Every fixed candidate uses the declared physical C. A narrower reference can
     # have a larger natural pool that is not safe for that physical layout.
     require(
-        requested_pool_blocks is not None or reference_budget == 48,
-        "Automatic C48 pool calibration requires reference_budget48; "
+        requested_pool_blocks is not None or reference_budget == capacity,
+        "Automatic pool calibration requires the same native reference capacity; "
         "set an explicit safe num_gpu_blocks for a narrower native reference",
     )
     require(len(budgets) + 1 <= args.max_model_loads, "Calibration model-load bound is too small")
@@ -291,19 +320,27 @@ def collect(args):
     for item in plan["loads"]:
         filename = (args.plan.parent / item["requests"]).resolve()
         inputs = read(filename)
-        name = item["band"]["name"]
+        band = item.get("band")
+        name = band["name"] if band is not None else item["label"]
         require(name not in populations and inputs, "Unique nonempty calibration populations required")
         require(
             type(item["concurrency"]) is int and 1 <= item["concurrency"] <= plan["max_num_seqs"],
             "Invalid external calibration concurrency",
         )
-        bands.append(module.LoadBand(**item["band"]))
+        if band is not None:
+            bands.append(module.LoadBand(**band))
+        else:
+            require(
+                capacity == 15 and online_policy is not None,
+                "Additional complete-cost observations require the explicit C15 online plan",
+            )
         loads.append(
             dict(
                 label=name,
                 requests=str(filename),
                 concurrency=item["concurrency"],
                 **({"arrivals": str((args.plan.parent / item["arrivals"]).resolve())} if item.get("arrivals") else {}),
+                **({"phase": item["phase"]} if item.get("phase") else {}),
             )
         )
         populations[name] = inputs
@@ -314,8 +351,10 @@ def collect(args):
         "The current collector requires context range0..2048; narrow context bands are not calibrated",
     )
     warmup_count = plan.get("warmup_requests", 8)
+    warmup_path = (args.plan.parent / plan["warmup_file"]).resolve() if plan.get("warmup_file") else None
+    warmup_inputs = read(warmup_path) if warmup_path is not None else populations[loads[0]["label"]]
     require(
-        type(warmup_count) is int and 1 <= warmup_count <= len(populations[loads[0]["label"]]),
+        type(warmup_count) is int and 1 <= warmup_count <= len(warmup_inputs),
         "Invalid isolated warmup population size",
     )
     service_calls = (len(loads) * repeats + 1) * (len(budgets) + 1)
@@ -326,16 +365,18 @@ def collect(args):
             "model_loaded": False,
             "target_numerics": target_numerics,
             "backend": backend.name,
+            "lifecycle_profile": lifecycle_profile,
+            "storage_capacity": capacity,
             "loads": loads,
             "budgets": budgets,
             "reference_budget": reference_budget,
             "hard_budget_cap": hard_budget_cap,
             "num_gpu_blocks": pool_blocks,
-            "pool_resolution": "explicit" if requested_pool_blocks is not None else "native_reference48",
+            "pool_resolution": "explicit" if requested_pool_blocks is not None else f"native_reference{capacity}",
             "native_pool_safety_blocks": native_pool_safety_blocks,
             "runner_available": runner.is_file(),
             "model_loads": len(budgets) + 1,
-            "measured_services": len(loads) * repeats * (len(budgets) + 1),
+            "measured_services": sum(load.get("phase") != "warmup" for load in loads) * repeats * (len(budgets) + 1),
             "total_service_calls_including_warmup": service_calls,
         }
     require(runner.is_file(), "The actual continuous runner must be installed beside this collector")
@@ -348,7 +389,7 @@ def collect(args):
         "hard_budget_cap": hard_budget_cap,
         "devices": os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
         "calibration_pool": {
-            "requested_mode": "explicit" if requested_pool_blocks is not None else "native_reference48",
+            "requested_mode": "explicit" if requested_pool_blocks is not None else f"native_reference{capacity}",
             "requested_num_gpu_blocks": requested_pool_blocks,
             "resolved_num_gpu_blocks": pool_blocks,
             "native_pool_safety_blocks": native_pool_safety_blocks,
@@ -363,6 +404,7 @@ def collect(args):
         },
     }
     start, samples, reference, identity, reference_identity = time.monotonic(), [], {}, None, None
+    observations, rewarm_references = [], {}
     reference_warmup = None
     reference_load_plan, reference_eos = None, None
     try:
@@ -382,13 +424,13 @@ def collect(args):
                 "--amtb",
                 "OFF" if budget is None else "ON",
                 "--amtb-profile",
-                "continuous_v2",
+                lifecycle_profile,
                 "--target-numerics",
                 target_numerics,
                 "--tree-backend",
                 "megatree" if budget is None else backend.name,
                 "--native-budget",
-                str(reference_budget if budget is None else 48),
+                str(reference_budget if budget is None else capacity),
                 "--output",
                 str(job / "service"),
                 "--load-plan",
@@ -406,6 +448,10 @@ def collect(args):
                 "--timeout",
                 str(min(plan.get("service_timeout", 600), remaining)),
             ]
+            if plan.get("ascend_log_path") is not None:
+                argv.extend(("--ascend-log-path", str(plan["ascend_log_path"])))
+            if warmup_path is not None:
+                argv.extend(("--warmup-file", str(warmup_path)))
             if budget is not None:
                 argv.extend(("--fixed-budget", str(budget), "--hard-budget-cap", str(hard_budget_cap)))
                 if live_reclaim:
@@ -460,14 +506,28 @@ def collect(args):
                 "Actual renderer/generation EOS identities required",
             )
             warmup = raw["warmup_services"]
-            require(len(warmup) == 1, "One complete isolated warm service required per model instance")
+            rewarm_loads = [load for _ in range(repeats) for load in loads if load.get("phase") == "warmup"]
+            require(len(warmup) == 1 + len(rewarm_loads), "All complete isolated warm services are required")
             warm_signature, warm_passed = output_signature(
                 warmup[0],
-                populations[loads[0]["label"]][: plan.get("warmup_requests", 8)],
+                warmup_inputs[:warmup_count],
                 eos_ids,
                 reference_warmup,
             )
             warm_passed &= native_drained(warmup[0])
+            for index, (service, load) in enumerate(zip(warmup[1:], rewarm_loads)):
+                key = (index, load["label"])
+                require(service["band"] == load["label"], "Rewarm service order changed")
+                require(
+                    service["request_file_sha256"] == population_hashes[load["label"]], "Frozen rewarm input changed"
+                )
+                signature, passed = output_signature(
+                    service, populations[load["label"]], eos_ids, rewarm_references.get(key)
+                )
+                passed &= native_drained(service)
+                if budget is None:
+                    rewarm_references[key] = signature
+                warm_passed &= passed
             if budget is None:
                 require(
                     all(
@@ -489,12 +549,13 @@ def collect(args):
                 )
                 require(
                     all(
-                        r["physical_capacity"] == 48
+                        r["physical_capacity"] == capacity
                         and r["amtb"] == "ON"
+                        and r["profile"] == lifecycle_profile
                         and r.get("backend", "megatree") == backend.name
                         for r in raw["loaded_worker_identity"]
                     ),
-                    "Fixed calibration must use actual ON C48",
+                    "Fixed calibration must use its actual ON physical capacity and lifecycle",
                 )
                 require(
                     identity is None or discovered == identity,
@@ -509,7 +570,10 @@ def collect(args):
                     identity["resource_limits"]["live_reclaim_enabled"] == live_reclaim,
                     "Calibration reclaim enable identity differs",
                 )
-            require(len(raw["services"]) == len(loads) * repeats, "All planned services must finish")
+            require(
+                len(raw["services"]) == sum(load.get("phase") != "warmup" for load in loads) * repeats,
+                "All planned measured services must finish",
+            )
             for index, service in enumerate(raw["services"]):
                 name = service.get("band")
                 require(name in populations, "Service must identify its planned calibration band")
@@ -543,27 +607,52 @@ def collect(args):
                 if not any(int(key.split("/")[1]) == actual_budget for key in consumed[0]):
                     actual_budget = 0
                 actual_r = max((int(key.split("/")[0]) for key in histograms[0]), default=0)
-                samples.append(
-                    module.BudgetMeasurement(
-                        name,
-                        budget,
-                        sample_id,
-                        service["complete_hot_wall_s"],
-                        sum(
-                            next((i for i, token in enumerate(value[1]) if token in eos_ids), len(value[1]))
-                            for value in signature.values()
-                        ),
-                        len(inputs),
-                        len(signature),
-                        bool(passed),
-                        actual_r,
-                        actual_budget,
-                        48,
+                measurement = module.BudgetMeasurement(
+                    name,
+                    budget,
+                    sample_id,
+                    service["complete_hot_wall_s"],
+                    sum(
+                        next((i for i, token in enumerate(value[1]) if token in eos_ids), len(value[1]))
+                        for value in signature.values()
+                    ),
+                    len(inputs),
+                    len(signature),
+                    bool(passed),
+                    actual_r,
+                    actual_budget,
+                    capacity,
+                )
+                if name in {band.name for band in bands}:
+                    samples.append(measurement)
+                observations.append(
+                    dict(
+                        measurement=module.asdict(measurement),
+                        used_for_profile=name in {band.name for band in bands},
+                        scope="Complete external service condition; not an instantaneous-R reward",
                     )
                 )
+                if capacity == 15 and (not passed or actual_budget != budget):
+                    # Preserve the failed service and its original denominator;
+                    # do not launch another candidate after a failed C15 gate.
+                    write(
+                        args.output / "measurements.partial.json",
+                        {
+                            "identity": identity,
+                            "storage_capacity": capacity,
+                            "measurements": [module.asdict(sample) for sample in samples],
+                            "all_complete_service_observations": observations,
+                            "failed_service": str(job / "service" / "raw_results.json"),
+                            "failed_band": name,
+                        },
+                    )
+                    raise ValueError(
+                        "C15 calibration failed complete output, retirement or actual-budget qualification"
+                    )
             journal.update(
                 cold_load_and_ready_s=raw["cold_load_and_ready_s"],
                 warmup_complete_wall_s=warmup[0]["complete_hot_wall_s"],
+                rewarm_complete_wall_s=[service["complete_hot_wall_s"] for service in warmup[1:]],
                 actual_identity=discovered,
             )
             write(args.output / "collection_state.json", state)
@@ -571,10 +660,13 @@ def collect(args):
         table = dict(
             identity=identity,
             backend=backend.name,
-            storage_capacity=48,
+            storage_capacity=capacity,
+            lifecycle_profile=lifecycle_profile,
+            **({"online_policy": plan["online_policy"]} if plan.get("online_policy") is not None else {}),
             fallback_budget=plan["fallback_budget"],
             bands=[module.asdict(band) for band in bands],
             measurements=[module.asdict(sample) for sample in samples],
+            all_complete_service_observations=observations,
         )
         write(args.output / "measurements.json", table)
         profile, summary = module.calibrate_profile(
@@ -586,6 +678,7 @@ def collect(args):
             relative_tolerance=args.relative_tolerance,
             max_samples=args.max_services,
         )
+        profile = reduction.with_online_policy(module, profile, plan.get("online_policy"))
         write(
             args.output / "profile.json",
             {**profile.to_dict(), "calibration_summary": summary, "calibration_pool": state["calibration_pool"]},
@@ -615,6 +708,7 @@ def main():
             "native",
             "qwen3_5_all_target_fixed16_qs1_dense_attention_ref_v4",
             "qwen3_5_fixed64_ba16_norm16_qs1_ref_v5",
+            "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
         ),
         default="native",
         help="Common Target numerical implementation for the reference and every calibration candidate",

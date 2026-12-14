@@ -605,7 +605,7 @@ class TestCalibrationCollector(unittest.TestCase):
                     with (
                         self.subTest(reference=reference, run=run),
                         patch.object(self.collector, "launch", side_effect=AssertionError("Unexpected model")),
-                        self.assertRaisesRegex(ValueError, "reference_budget48"),
+                        self.assertRaisesRegex(ValueError, "same native reference capacity"),
                     ):
                         self.collector.collect(args)
                 self.assertFalse(args.output.exists())
@@ -625,7 +625,7 @@ class TestCalibrationCollector(unittest.TestCase):
                 ("OFF_maxseq", "resource limits"),
                 ("OFF_cap", "resource limits"),
                 ("OFF_pool", "resource limits"),
-                ("ON_capacity", "actual ON C48"),
+                ("ON_capacity", "actual ON physical capacity"),
                 ("ON_context", "resource limits"),
                 ("ON_maxseq", "resource limits"),
                 ("ON_cap", "resource limits"),
@@ -711,6 +711,7 @@ class TestCalibrationCollector(unittest.TestCase):
                                 "rank": r,
                                 "physical_capacity": capacity,
                                 "amtb": role,
+                                "profile": "continuous_v2" if role == "ON" else None,
                                 "calibration_identity": copy.deepcopy(actual),
                             }
                             for r in (0, 1)

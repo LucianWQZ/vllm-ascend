@@ -271,20 +271,23 @@ def build_tree_from_sorted_child_scores(
     max_width=None,
     selection_budget=None,
     allow_continuous_budget=False,
+    capabilities=None,
 ):
     requests, depth, candidates = candidate_token_ids.shape
     capacity = layout.tokens.shape[1]
     if selection_budget is not None and (type(selection_budget) is not int or not 1 <= selection_budget <= capacity):
         raise ValueError("selection_budget must be an integer in [1, storage capacity]")
     budget = capacity if selection_budget is None else selection_budget
+    small = False
     if selection_budget is not None:
-        _validate_inputs(
+        small = _validate_inputs(
             candidate_token_ids,
             sorted_child_log_probs,
             sorted_child_candidate_slots,
             layout,
             budget,
             allow_continuous_budget=allow_continuous_budget,
+            capabilities=capabilities,
         )
         if sorted_child_log_probs.shape[-1] < min(budget, candidates):
             raise ValueError("native sorted child rows must retain at least the logical budget")
@@ -308,30 +311,47 @@ def build_tree_from_sorted_child_scores(
         triton.next_power_of_2(depth * candidates),
         budget if max_width is None else max_width,
         capacity,
-        triton.next_power_of_2(capacity),
+        max(32, triton.next_power_of_2(capacity)) if small else triton.next_power_of_2(capacity),
         budget != capacity,
         enable_auto_bind_sub_block=False,
     )
     return layout
 
 
-def _validate_inputs(ids, values, slots, layout, budget, *, allow_continuous_budget=False):
+def _validate_inputs(ids, values, slots, layout, budget, *, allow_continuous_budget=False, capabilities=None):
     """Validate host metadata only, without reading any device content."""
     if ids.ndim != 3 or ids.shape[1:] != (15, 64) or not 1 <= ids.shape[0] <= 8:
         raise ValueError("AMTB requires an H15/Pool64 proposal with 1..8 requests")
     rows = ids.shape[0]
     capacity = layout.tokens.shape[1]
+    small = capabilities is not None and getattr(capabilities, "backend", None) in (
+        "dflash2-megatree-top32-c15-7-15-v1",
+        "dflash2-megatree-top32-c15-start15-pack64-v2",
+    )
+    if small and (
+        not allow_continuous_budget
+        or budget not in (7, 15)
+        or capacity != 15
+        or capabilities.budgets != (7, 15)
+        or capabilities.storage_capacity != 15
+        or capabilities.child_topk != 32
+        or capabilities.candidate_pool != 64
+        or capabilities.horizon != 15
+        or capabilities.max_requests != 8
+    ):
+        raise ValueError("Small C15 builder contract differs from its explicit capability")
     intermediate = allow_continuous_budget is True and (budget, capacity) == (24, 48)
     if (
-        not intermediate
+        not small
+        and not intermediate
         and (budget, capacity) != (24, 24)
         and (budget not in (15, 32, 48) or capacity not in (15, 32, 48) or budget > capacity)
     ):
         raise ValueError("Unsupported logical budget or tree storage capacity")
     if ids.dtype not in (torch.int32, torch.int64) or not ids.is_contiguous():
         raise ValueError("Candidate IDs must be contiguous integers")
-    if values.shape != (rows, 15, 64, 64) or slots.shape != values.shape:
-        raise ValueError("AMTB requires common Top64 sorted child streams")
+    if values.shape != (rows, 15, 64, 32 if small else 64) or slots.shape != values.shape:
+        raise ValueError("AMTB requires its declared common TopK sorted child streams")
     if values.dtype != torch.float32 or slots.dtype not in (torch.int32, torch.int64):
         raise ValueError("Sorted scores must be FP32 and child slots integer")
     if not values.is_contiguous() or not slots.is_contiguous():
@@ -359,3 +379,4 @@ def _validate_inputs(ids, values, slots, layout, budget, *, allow_continuous_bud
         raise ValueError("AMTB tensors must share one device")
     if len({t.data_ptr() for t in tensors}) != len(tensors):
         raise ValueError("AMTB input and output buffers must not alias")
+    return small

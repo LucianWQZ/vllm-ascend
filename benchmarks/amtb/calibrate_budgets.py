@@ -12,6 +12,7 @@ import argparse
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -23,6 +24,30 @@ def calibration_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def with_online_policy(module, profile, policy):
+    """Attach an explicit policy only after complete-cost actions qualified.
+
+    Whole-service calibration times establish eligibility and deployment
+    identity. They are not per-proposal rewards or evidence of online gain.
+    """
+    if policy is None:
+        return profile
+    # The explicit host policy owns proposal-time preferences. Retain the
+    # service costs as observations rather than serializing their winners as
+    # instantaneous-R actions under schema2.
+    result = replace(
+        profile,
+        rules=tuple(module.BudgetRule(rule.band, profile.fallback_budget) for rule in profile.rules),
+        online_policy=(
+            module.PackedLoadBudgetPolicy(**policy)
+            if "default_budget" in policy
+            else module.OnlineBudgetPolicy(**policy)
+        ),
+    )
+    # Round-trip through the same fail-closed deployment validator.
+    return module.BudgetProfile.from_dict(result.to_dict(), json.loads(result.identity_json), result.capabilities)
 
 
 def main():
@@ -38,13 +63,16 @@ def main():
     data = json.loads(args.measurements.read_text())
     profile, report = module.calibrate_profile(
         data["identity"],
-        module.tree_backend(data.get("backend", "megatree")).capabilities(data["storage_capacity"]),
+        module.tree_backend(data.get("backend", "megatree")).capabilities(
+            data["storage_capacity"], lifecycle_profile=data.get("lifecycle_profile")
+        ),
         [module.LoadBand(**row) for row in data["bands"]],
         [module.BudgetMeasurement(**row) for row in data["measurements"]],
         fallback_budget=data["fallback_budget"],
         relative_tolerance=args.relative_tolerance,
         max_samples=args.max_samples,
     )
+    profile = with_online_policy(module, profile, data.get("online_policy"))
     output = profile.to_dict()
     output["calibration_summary"] = report
     # An explicit new file prevents silently changing an already frozen table.

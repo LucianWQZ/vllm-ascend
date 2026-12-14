@@ -178,6 +178,8 @@ def _prepare_deployment_observability(worker, counts) -> None:
 
 def tree_speculation_status(worker, *, synchronize: bool = False, deployment_identity: bool = False) -> dict:
     """Called by name on each TP worker; never substitute a client-side drain."""
+    from vllm_ascend.ops.stable_attention_cross_request import model_counts
+
     runner = worker.model_runner
     spec = getattr(runner, "speculator", None)
     shape = getattr(runner, "tree_shape", None)
@@ -219,10 +221,13 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
         amtb=config.amtb,
         backend=getattr(config, "backend", "megatree"),
         builder_common_top64=bool(getattr(spec.tree_builder, "common_top64", False)),
+        builder_common_child_topk=getattr(spec.tree_builder, "common_child_topk", None)
+        or (64 if getattr(spec.tree_builder, "common_top64", False) else None),
         backend_capabilities=(
             None if getattr(spec.tree_builder, "capabilities", None) is None else asdict(spec.tree_builder.capabilities)
         ),
         profile=config.amtb_profile,
+        budget_controller_class=None if controller is None else type(controller).__name__,
         live_reclaim_enabled=bool(getattr(config, "amtb_live_reclaim", False)),
         live_reclaim_control_mode=(
             "auto"
@@ -240,7 +245,9 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
         native_state_slots=spec.budget + 1,
         H=spec.num_speculative_steps,
         pool=spec.candidate_size,
-        child_topk=64 if config.amtb_profile else min(64, max(32, 1 << (spec.budget - 1).bit_length())),
+        child_topk=(getattr(spec.tree_builder, "common_child_topk", None) or 64)
+        if config.amtb_profile
+        else min(64, max(32, 1 << (spec.budget - 1).bit_length())),
         eager=bool(runner.model_config.enforce_eager and runner.speculative_config.enforce_eager),
         target_graphs=len(runner.cudagraph_manager.graphs),
         tree_graphs=len(spec._tree_graphs),
@@ -251,6 +258,7 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
         native_idle_after_synchronize=not any(after.values()),
         counts=after,
         counters=None if counters is None else counters.snapshot(),
+        shared_cross_request_tail_counts=model_counts(runner.model),
         proposal_r_budget_histogram={} if controller is None else dict(controller.histogram),
         prefill_proposal_r_budget_histogram={} if controller is None else dict(controller.prefill_histogram),
         decode_proposal_r_budget_histogram={} if controller is None else dict(controller.decode_histogram),
@@ -264,11 +272,21 @@ def tree_speculation_status(worker, *, synchronize: bool = False, deployment_ide
                 if controller.profile is None
                 else controller.profile.selection_basis,
                 hard_budget_limit=controller.hard_budget_limit,
+                prefill_budget=controller.initial_budget,
+                supported_budgets=controller.supported_budgets,
+                physical_capacity=controller.storage_capacity,
+                logical_state_slots=controller.storage_capacity + 1,
+                current_retained_peaks=dict(controller._live_peaks),
                 joined_prefills=controller.joined_prefills,
                 slot_reuses=controller.slot_reuses,
                 capacity_fallbacks=controller.capacity_fallbacks,
+                admission_pressure_proposals=controller.admission_pressure_proposals,
+                ordinary_waiting_proposals=controller.ordinary_waiting_proposals,
                 upshift_holds=controller.upshift_holds,
                 confirmed_upshifts=controller.confirmed_upshifts,
+                high_load_holds=controller.high_load_holds,
+                confirmed_downshifts=controller.confirmed_downshifts,
+                confirmed_default_restores=controller.confirmed_default_restores,
                 target_budget_histogram=dict(controller.target_budget_histogram),
                 last_consumed=controller.last_consumed,
                 proposal_transition_count=controller.proposal_transition_count,

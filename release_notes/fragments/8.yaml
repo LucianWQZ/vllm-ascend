@@ -1,0 +1,4 @@
+pr: 8
+entries:
+  - category: feature
+    text: Added an explicit C15 MegaTree profile with 7/15-node actions, bounded calibration, and an optional identity-bound host budget policy. Native decoding remains the default.
