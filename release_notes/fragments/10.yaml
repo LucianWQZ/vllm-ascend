@@ -1,0 +1,4 @@
+pr: 10
+entries:
+  - category: feature
+    text: Added an opt-in fixed16 common Target numerical mode with optional two-family BMM execution for the supported BF16 TP2 Qwen3.5 configuration. Existing native and v6 selections remain unchanged.
