@@ -48,6 +48,7 @@ def configuration(args, role, directory):
         compilation_config=dict(mode=0, cudagraph_mode="NONE"),
         additional_config=dict(
             target_numerics=getattr(args, "target_numerics", MODE),
+            target_linear_execution=getattr(args, "target_linear_execution", "fixed_row_tile"),
             runtime_config_path=str(directory / "runtime_config.json"),
             runtime_report_dir=str(directory / "runtime_report"),
             runtime_config_hot_reload=False,
@@ -69,11 +70,20 @@ def configuration(args, role, directory):
     return options
 
 
-def check_binding(rows, role, mode=MODE):
+def check_binding(rows, role, mode=MODE, linear_execution="fixed_row_tile"):
     assert mode in (MODE, CANDIDATE_MODE, BATCHED_MODE, M16_BATCHED_MODE)
+    assert linear_execution in ("fixed_row_tile", "bmm16_two_families_v1")
+    assert linear_execution == "fixed_row_tile" or mode == M16_BATCHED_MODE
     assert len(rows) == 2 and {row["rank"] for row in rows} == {0, 1}
     for row in rows:
         assert row["numerical_version"] == mode and row["status_installs_numerics"] is False
+        assert row["linear_execution"] == linear_execution
+        assert row["decoder_execution_counts"] == (
+            {"fixed_row_tile": 192, "bmm16_two_families_v1": 112}
+            if linear_execution == "bmm16_two_families_v1"
+            else {"fixed_row_tile": 304}
+        )
+        assert row["head_execution_counts"] == {"fixed_row_tile": 1}
         if mode in (BATCHED_MODE, M16_BATCHED_MODE):
             assert row["common_attention_workspace_reserve_bytes"] == 128 * 1024 * 1024
         assert row["matrix_count"] == row["matrix_keep_nd_count"] == 305
@@ -113,6 +123,9 @@ def main():
         "--target-numerics", choices=(MODE, CANDIDATE_MODE, BATCHED_MODE, M16_BATCHED_MODE), default=MODE
     )
     parser.add_argument(
+        "--target-linear-execution", choices=("fixed_row_tile", "bmm16_two_families_v1"), default="fixed_row_tile"
+    )
+    parser.add_argument(
         "--selector",
         choices=("common_top64", "native"),
         default="common_top64",
@@ -145,6 +158,7 @@ def main():
     report = dict(
         schema="gsm-common-numerics-complete-reproduction-v1",
         numerical_version=args.target_numerics,
+        linear_execution=args.target_linear_execution,
         functional_only=True,
         performance_claim=False,
         driver_sha256=digest(__file__),
@@ -182,7 +196,7 @@ def main():
                 observation_started = time.perf_counter()
                 arm["actual_bindings"] = llm.collective_rpc("common_numerics_status", timeout=90)
                 save()
-                check_binding(arm["actual_bindings"], role, args.target_numerics)
+                check_binding(arm["actual_bindings"], role, args.target_numerics, args.target_linear_execution)
                 rpc = "target_only_status" if role == "AR" else "tree_speculation_status"
                 runtime_options = dict(synchronize=False)
                 if role != "AR":

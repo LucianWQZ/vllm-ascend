@@ -752,6 +752,8 @@ class AscendConfig:
         "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6",
         "qwen3_5_fixed16_norm16_q1b16kv128_v7",
     ] = "native"
+    # Optional execution replacement; this does not select a numerical version.
+    target_linear_execution: Literal["fixed_row_tile", "bmm16_two_families_v1"] = "fixed_row_tile"
 
     # ---- sub-configs (no vllm_config dep): pydantic dict→dataclass coercion ----
     ascend_compilation_config: AscendCompilationConfig = dataclasses.field(default_factory=AscendCompilationConfig)
@@ -817,6 +819,11 @@ class AscendConfig:
     # the max_num_batched_tokens that sequence-parallel writeback corrected).
     def derive_and_validate(self, vllm_config: VllmConfig) -> AscendConfig:
         vc = vllm_config
+        if (
+            self.target_linear_execution != "fixed_row_tile"
+            and self.target_numerics != "qwen3_5_fixed16_norm16_q1b16kv128_v7"
+        ):
+            raise ValueError("The two-family BMM execution is restricted to the explicit v7 numerical mode")
         if self.target_numerics != "native":
             model = vc.model_config
             if model is None or "Qwen3_5ForConditionalGeneration" not in model.architectures:

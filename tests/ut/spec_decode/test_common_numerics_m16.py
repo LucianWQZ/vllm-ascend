@@ -76,7 +76,9 @@ def model_fixture(mode, bad=None):
 
     modules = {}
     for name, values in {
-        "vllm_ascend.ascend_config": {"get_ascend_config": lambda: NS(target_numerics=mode)},
+        "vllm_ascend.ascend_config": {
+            "get_ascend_config": lambda: NS(target_numerics=mode, target_linear_execution="fixed_row_tile")
+        },
         "vllm_ascend.ops.layernorm": {"AscendGemmaRMSNorm": Norm},
         "vllm_ascend.attention.attention_v1": {"AscendAttentionBackendImpl": Attention},
         "vllm_ascend.ops.stable_linear": {
@@ -115,7 +117,9 @@ class M16RoutingTests(unittest.TestCase):
                 self.assertEqual(len(calls), int(tile is not None))
                 if tile is not None:
                     self.assertIs(calls[0][0], language)
-                    self.assertEqual(calls[0][1], dict(decoder_row_tile=tile, head_row_tile=tile))
+                    self.assertEqual(
+                        calls[0][1], dict(decoder_row_tile=tile, head_row_tile=tile, linear_execution="fixed_row_tile")
+                    )
                 self.assertEqual(
                     sum(getattr(n, "_target_numerics", None) == mode for n in norms.values()), 129 if tile else 0
                 )
@@ -223,6 +227,9 @@ class M16QualificationTests(unittest.TestCase):
                 common_attention_workspace_reserve_bytes=128 * 1024**2,
                 matrix_count=305,
                 matrix_keep_nd_count=305,
+                linear_execution="fixed_row_tile",
+                decoder_execution_counts={"fixed_row_tile": 304},
+                head_execution_counts={"fixed_row_tile": 1},
                 decoder_row_tile_counts={"16": 304},
                 head_row_tile_counts={"16": 1},
                 matrix_method_counts={"FixedRowTargetLinearMethod": 304, "FixedRowTargetHeadMethod": 1},
@@ -315,6 +322,94 @@ class M16QualificationTests(unittest.TestCase):
             "attention/attention_v1.py",
         ):
             self.assertIn(ROOT / "vllm_ascend" / path, files)
+
+
+class BMM16ExecutionTests(M16QualificationTests):
+    def test_actual_bmm_route_bounds_shape_and_bias(self):
+        tree = nodes("vllm_ascend/ops/stable_linear.py")
+        constants = [n for n in tree.body if isinstance(n, ast.Assign)]
+        ns = execute(constants)
+        route = function("vllm_ascend/ops/stable_linear.py", "use_bmm16", ns)
+        for rows in range(0, 162):
+            for shape in ((48, 5120), (5120, 3072), (7168, 5120), (151936, 5120)):
+                for bias in (False, True):
+                    self.assertEqual(
+                        route(rows, shape, bias), not bias and shape in ((48, 5120), (5120, 3072)) and 32 <= rows <= 128
+                    )
+
+    def test_actual_installer_routes_exact112_and_keeps_head_fixed(self):
+        class Linear:
+            pass
+
+        class Embedding:
+            pass
+
+        modules = {}
+        for name, values in {
+            "vllm.model_executor.layers.vocab_parallel_embedding": {"UnquantizedEmbeddingMethod": Embedding},
+            "vllm_ascend.ops.linear": {"AscendUnquantizedLinearMethod": Linear},
+        }.items():
+            module = ModuleType(name)
+            module.__dict__.update(values)
+            modules[name] = module
+        tree = nodes("vllm_ascend/ops/stable_linear.py")
+        ns = execute([n for n in tree.body if isinstance(n, ast.Assign)])
+        ns.update(torch=NS(bfloat16="bf16"), _fixed_target_matrix_apply=lambda *a: None)
+        install = function("vllm_ascend/ops/stable_linear.py", "enable_target_reference_matrix_methods", ns)
+
+        def fixture(count=112):
+            entries = []
+            for i in range(304):
+                shape = ((48, 5120) if i < 48 else (5120, 3072)) if i < count else (7168, 5120)
+                entries.append(
+                    (
+                        f"model.layers.{i}.matrix",
+                        NS(quant_method=Linear(), weight=NS(ndim=2, dtype="bf16", shape=shape)),
+                    )
+                )
+            entries.append(
+                ("lm_head", NS(quant_method=Embedding(), weight=NS(ndim=2, dtype="bf16", shape=(151936, 5120))))
+            )
+            return NS(named_modules=lambda: iter(entries), logits_processor=NS(head_dtype=None)), entries
+
+        with patch.dict(sys.modules, modules):
+            for mode, expected in (("fixed_row_tile", 0), ("bmm16_two_families_v1", 112)):
+                model, entries = fixture()
+                install(model, linear_execution=mode)
+                self.assertEqual(
+                    sum(m.quant_method._target_linear_execution == "bmm16_two_families_v1" for _, m in entries),
+                    expected,
+                )
+                self.assertEqual(entries[-1][1].quant_method._target_linear_execution, "fixed_row_tile")
+                self.assertTrue(all(m.quant_method._target_row_tile == 16 for _, m in entries))
+            for kwargs in (
+                dict(linear_execution="unknown"),
+                dict(linear_execution="bmm16_two_families_v1", decoder_row_tile=64),
+                dict(linear_execution="bmm16_two_families_v1", head_row_tile=64),
+            ):
+                with self.assertRaises(ValueError):
+                    install(fixture()[0], **kwargs)
+            with self.assertRaisesRegex(ValueError, "112"):
+                install(fixture(111)[0], linear_execution="bmm16_two_families_v1")
+
+    def test_actual_binding_requires_bmm112_fixed192_head_fixed(self):
+        for role in ("AR", "TREE15"):
+            rows = self.binding(role)
+            for row in rows:
+                row.update(
+                    linear_execution="bmm16_two_families_v1",
+                    decoder_execution_counts={"bmm16_two_families_v1": 112, "fixed_row_tile": 192},
+                )
+            self.repro.check_binding(rows, role, V7, "bmm16_two_families_v1")
+            for change in (
+                dict(decoder_execution_counts={"bmm16_two_families_v1": 111, "fixed_row_tile": 193}),
+                dict(head_execution_counts={"bmm16_two_families_v1": 1}),
+                dict(linear_execution="fixed_row_tile"),
+            ):
+                bad = copy.deepcopy(rows)
+                bad[1].update(change)
+                with self.assertRaises(AssertionError):
+                    self.repro.check_binding(bad, role, V7, "bmm16_two_families_v1")
 
 
 if __name__ == "__main__":

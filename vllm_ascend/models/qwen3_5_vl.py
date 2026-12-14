@@ -249,6 +249,7 @@ class _AscendVLPreprocessMixin:
                 head_row_tile=64
                 if numerics in ("qwen3_5_fixed64_ba16_norm16_qs1_ref_v5", "qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6")
                 else 16,
+                linear_execution=get_ascend_config().target_linear_execution,
             )
             attention_sites = [
                 self.language_model.model.get_submodule(f"layers.{index}.self_attn.attn").impl

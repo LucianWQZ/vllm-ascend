@@ -11,6 +11,35 @@ import torch
 import torch.nn.functional as functional
 
 LINEAR_ROW_TILE = 16
+BMM16_EXECUTION = "bmm16_two_families_v1"
+FIXED_ROW_EXECUTION = "fixed_row_tile"
+BMM16_WEIGHT_SHAPES = ((48, 5120), (5120, 3072))
+BMM16_MIN_ROWS = 32
+BMM16_MAX_ROWS = 128
+
+
+def use_bmm16(rows: int, weight_shape: tuple[int, ...], bias_present: bool = False) -> bool:
+    """Keep the candidate inside its explicitly tested arithmetic support."""
+    return not bias_present and tuple(weight_shape) in BMM16_WEIGHT_SHAPES and BMM16_MIN_ROWS <= rows <= BMM16_MAX_ROWS
+
+
+def bmm16_two_family_linear(x: torch.Tensor, weight: torch.Tensor, bias=None) -> torch.Tensor:
+    """Batch canonical 16-row tiles for two qualified decoder families only."""
+    import torch_npu
+
+    rows = x.reshape(-1, x.shape[-1])
+    count, width = rows.shape
+    if not use_bmm16(count, tuple(weight.shape), bias is not None):
+        return fixed_row_tile_linear(x, weight, bias)
+    batches = (count + LINEAR_ROW_TILE - 1) // LINEAR_ROW_TILE
+    if count % LINEAR_ROW_TILE:
+        padded = rows.new_zeros((batches * LINEAR_ROW_TILE, width))
+        padded[:count].copy_(rows)
+    else:
+        padded = rows.contiguous()
+    right = weight.transpose(0, 1).unsqueeze(0)
+    output = torch_npu.npu_bmmV2(padded.reshape(batches, LINEAR_ROW_TILE, width), right, [])
+    return output.reshape(-1, weight.shape[0])[:count].reshape(*x.shape[:-1], weight.shape[0])
 
 
 def fixed_row_tile_linear(
@@ -52,10 +81,18 @@ def _fixed_target_matrix_apply(self, layer, x, bias=None):
         or torch_npu.get_npu_format(layer.weight) != 2
     ):
         raise ValueError("The fixed-row Target reference requires BF16 ND weights on one NPU")
+    if self._target_linear_execution == BMM16_EXECUTION:
+        return bmm16_two_family_linear(x, layer.weight, bias)
     return fixed_row_tile_linear(x, layer.weight, bias, row_tile=self._target_row_tile)
 
 
-def enable_target_reference_matrix_methods(language_model, *, decoder_row_tile: int = 16, head_row_tile: int = 16):
+def enable_target_reference_matrix_methods(
+    language_model,
+    *,
+    decoder_row_tile: int = 16,
+    head_row_tile: int = 16,
+    linear_execution: str = FIXED_ROW_EXECUTION,
+):
     """Install local subclasses for 304 decoder matrices and their shared head.
 
     The independent Target head is subsequently aliased by the current drafter;
@@ -70,6 +107,10 @@ def enable_target_reference_matrix_methods(language_model, *, decoder_row_tile: 
 
     if decoder_row_tile not in (16, 64) or head_row_tile not in (16, 64):
         raise ValueError("Unsupported Target matrix row tile")
+    if linear_execution not in (FIXED_ROW_EXECUTION, BMM16_EXECUTION):
+        raise ValueError("Unsupported Target matrix execution")
+    if linear_execution == BMM16_EXECUTION and (decoder_row_tile, head_row_tile) != (16, 16):
+        raise ValueError("The two-family BMM candidate requires the common fixed16 arithmetic")
 
     class FixedRowTargetLinearMethod(AscendUnquantizedLinearMethod):
         apply = _fixed_target_matrix_apply
@@ -108,15 +149,24 @@ def enable_target_reference_matrix_methods(language_model, *, decoder_row_tile: 
                 ba_ids.add(id(module))
         if len(ba_ids) != 48:
             raise ValueError("Mixed64 requires all 48 GDN BA projections to retain fixed16")
+    bmm_ids = {
+        id(module) for _, module, head in selected if not head and tuple(module.weight.shape) in BMM16_WEIGHT_SHAPES
+    }
+    if linear_execution == BMM16_EXECUTION and len(bmm_ids) != 112:
+        raise ValueError("The two-family BMM candidate requires exactly 112 decoder matrices")
     for _, module, head in selected:
         previous = module.quant_method
         replacement = FixedRowTargetHeadMethod() if head else FixedRowTargetLinearMethod()
         replacement.__dict__.update(previous.__dict__)
         replacement._target_row_tile = head_row_tile if head else (16 if id(module) in ba_ids else decoder_row_tile)
+        replacement._target_linear_execution = (
+            BMM16_EXECUTION if linear_execution == BMM16_EXECUTION and id(module) in bmm_ids else FIXED_ROW_EXECUTION
+        )
         module.quant_method = replacement
         module.skip_weight_nz_conversion = True
     language_model._target_numerics_matrix_count = len(selected)
     language_model._target_numerics_decoder_row_tile = decoder_row_tile
     language_model._target_numerics_ba_fixed16_count = len(ba_ids)
     language_model._target_numerics_head_row_tile = head_row_tile
+    language_model._target_linear_execution = linear_execution
     language_model._target_numerics_head_alias_rule = f"All actual aliased-head calls use fixed{head_row_tile}"
