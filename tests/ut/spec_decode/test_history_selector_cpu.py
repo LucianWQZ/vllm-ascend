@@ -294,6 +294,84 @@ class HistoryGateTests(unittest.TestCase):
         self.assertFalse(self.may_copy(list(range(128)) + list(range(9))))
         self.assertTrue(self.may_copy(list(range(128)) + list(range(10))))
 
+    def test_private_index_does_not_change_positions(self):
+        g = self.gate
+        g.expansion = lambda ids: ids + [17, 16]
+        prompt = [3, 5] * 100
+        with patch.object(g.last_positions[2], "fill_") as marker:
+            g.on_admitted("first", 2, prompt)
+            marker.assert_called_once_with(199)
+            self.assertEqual(g.index_expansions, 1)
+            self.assertEqual(prompt, [3, 5] * 100)
+            g.on_removed("first")
+            g.on_admitted("second", 2, [1])
+            marker.assert_called_with(-2)
+            self.assertEqual(g.index_expansions, 1)
+            self.assertEqual(g.owners["second"], (2, 2))
+
+    def test_added_token_positions_in_private_index(self):
+        cls = runpy.run_path(str(TREE / "history_expansion.py"))["PromptExpansion"]
+        expand = cls.__new__(cls)
+        expand._added_ids = frozenset({99, 100})
+        before = NS(ids=[99, 3, 99], offsets=[(0, 2), (2, 6), (6, 8)])
+        edits = [NS(start=lambda: 3, end=lambda: 5)]
+        after = NS(ids=[99, 1, 2, 99], offsets=[(0, 2), (2, 4), (4, 9), (9, 11)])
+        self.assertTrue(expand._preserves_added(before, after, edits, 3))
+        self.assertFalse(expand._preserves_added(before, after, edits, 4))
+        self.assertFalse(expand._preserves_added(before, before, [NS(start=lambda: 1, end=lambda: 2)], 0))
+        after.ids[-1] = 100
+        self.assertFalse(expand._preserves_added(before, after, edits, 3))
+        after.ids[-1] = 1
+        self.assertFalse(expand._preserves_added(before, after, edits, 3))
+        after.ids[1] = 99
+        self.assertFalse(expand._preserves_added(before, after, edits, 3))
+
+    def test_unicode_added_tokens(self):
+        from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+        # A real, local byte tokenizer exercises offsets without a checkpoint.
+        alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+        tok = Tokenizer(models.BPE({c: i for i, c in enumerate(alphabet)}, []))
+        tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+        tok.decoder = decoders.ByteLevel()
+        tok.add_tokens(["<|marker|>"])
+        tok.add_special_tokens(["<|stop|>"])
+        cls = runpy.run_path(str(TREE / "history_expansion.py"))["PromptExpansion"]
+        with patch("tokenizers.Tokenizer", new=NS(from_file=lambda path: tok)):
+            expand = cls(".")
+        for text, expected in (
+            ("前🙂 [a] [ba] a<|marker|> a<|stop|>", "前🙂 [a] [ba] ba<|marker|> ba<|stop|>"),
+            ("[marker] [xmarker] <|marker|>", None),
+            ("[er] [marker] <|er|>", None),
+            ("[stop] [xstop] <|stop|>", None),
+            ("[op] [stop] <|op|>", None),
+        ):
+            with self.subTest(text=text):
+                original = tok.encode(text).ids
+                result = expand(original.copy())
+                self.assertEqual(result, tok.encode(expected).ids if expected else original)
+
+    def test_index_expansion_boundaries(self):
+        cls = runpy.run_path(str(TREE / "history_expansion.py"))["PromptExpansion"]
+        expand = cls.__new__(cls)
+        expand.tokenizer = NS(
+            decode=lambda ids, **kw: "".join(map(chr, ids)),
+            encode=lambda text, **kw: NS(ids=list(map(ord, text))),
+        )
+
+        def expanded(text):
+            return "".join(map(chr, expand(list(map(ord, text)))))
+
+        self.assertEqual(expanded("[a] to [new_a]. data(a, a)"), "[a] to [new_a]. data(new_a, new_a)")
+        for text in (
+            "a a a", "[a] to [a2]. a", "[a] [new_a] a new_a", "[a] [new_a] data",
+            "[a] [new_a] " + "a " * 500, "a to new_a. data(a)", "[a] to (new_a) a",
+            "a [a] to [new_a] a", " in the body begin in text", " in to begin in ",
+        ):
+            self.assertEqual(expanded(text), text)
+        expand.tokenizer.encode = lambda text, **kw: NS(ids=[3])
+        self.assertEqual(expanded("[a] [new_a] a"), "[a] [new_a] a")
+
     def test_mixed_and_reuse(self):
         g = self.gate
         states = NS(all_token_ids=NS(gpu=object()), prompt_len=NS(gpu=object()))

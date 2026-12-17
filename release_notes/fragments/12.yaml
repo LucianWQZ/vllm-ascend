@@ -1,0 +1,4 @@
+pr: 12
+entries:
+  - category: performance
+    text: When AMTB is enabled, a guarded prompt index can suggest renamed identifiers for repeated code. The model still receives the original input and verifies 15 non-root candidates per request.
