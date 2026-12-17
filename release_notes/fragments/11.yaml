@@ -1,0 +1,4 @@
+pr: 11
+entries:
+  - category: performance
+    text: The opt-in AMTB selector can reuse prompt continuations when choosing 15 draft nodes per request. Low-repetition prompts can skip indexing and the default remains off.
