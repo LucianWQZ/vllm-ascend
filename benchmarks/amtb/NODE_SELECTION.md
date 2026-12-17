@@ -17,6 +17,30 @@ suffixes from five to three tokens and declines ambiguous continuations.
 The table belongs to one request and slot generation. Retirement releases
 ownership and a new indexed owner overwrites the table before use.
 
+### Guarded lookup hints for local edits
+
+This revision of ON loads `tokenizer.json` from the configured local tokenizer
+directory at initialization. A missing or incompatible file fails startup.
+OFF does not require this extra loader. In a supported deployment, use
+`--amtb OFF --budget 15` to return to native selection.
+
+For prompts that qualify for indexing, `bounded_suffix_guarded_v1` looks
+for a unique longer word ending in an earlier word with the same surrounding
+punctuation. If the earlier word recurs later, the selector can index a
+private copy with those later occurrences replaced. This is a guess about
+future text. It can be wrong, especially outside local renaming tasks.
+
+The prompt must round-trip through the tokenizer. Growth is limited to 2048
+characters and the resulting index input must contain 1 to 2047 tokens.
+The added-token IDs and spans must agree after accounting for the edits.
+When the checks reject a guess, indexing uses the original prompt and still
+costs time. The model always receives the original input IDs. Positions,
+slot ownership and target verification use the actual request state.
+The diagnostic fields `index_policy` and `index_expansions` distinguish this
+variant from the original prompt selector.
+
+### Candidate selection
+
 Keep the first seven native nodes. Up to eight further nodes compete using
 match length and the native conditional path score, with the native frontier
 available when there is no usable proposal. Every decode still verifies 15

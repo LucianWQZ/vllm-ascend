@@ -54,9 +54,12 @@ class AscendDFlash2TreeSpeculator(AscendDFlashSpeculator):
         self.node_selector = None
         self._node_selection_context = None
         if resolve_node_selector(tree_cfg) == "history_pair15_v1":
+            from .history_expansion import PromptExpansion
             from .history_gate15 import GatedHistory15
 
-            self.node_selector = GatedHistory15(self.max_num_reqs, device)
+            self.node_selector = GatedHistory15(
+                self.max_num_reqs, device, PromptExpansion(vllm_config.model_config.tokenizer)
+            )
         elif resolve_node_selector(tree_cfg) == "history_direct_v1":
             from vllm_ascend.worker.v2.spec_decode.tree.history_selector import RequestLocalHistory
 

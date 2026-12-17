@@ -26,14 +26,19 @@ def may_copy(prompt: list[int]) -> bool:
 class GatedHistory15(RequestLocalHistory15):
     name = "history_pair15_v1"
 
-    def __init__(self, max_requests, device):
+    def __init__(self, max_requests, device, expansion=None):
         super().__init__(max_requests, device)
+        self.expansion = expansion
+        self.index_expansions = 0
         self.unindexed = set()
         self.bypassed = self.mixed_rows = self.mixed_skipped = 0
 
     def _seed(self, slot, prompt):
         if may_copy(prompt):
-            return super()._seed(slot, prompt)
+            hints = prompt if self.expansion is None else self.expansion(prompt)
+            probes = super()._seed(slot, prompt, hints=hints)
+            self.index_expansions += int(hints is not prompt)
+            return probes
         # This generation never enters history mode. A later indexed owner
         # overwrites the entire table before the first build on this slot.
         self.last_positions[slot].fill_(-2)
@@ -61,6 +66,8 @@ class GatedHistory15(RequestLocalHistory15):
     def status(self, *, include_device_metrics=False):
         return dict(
             super().status(include_device_metrics=include_device_metrics),
+            index_policy="bounded_suffix_guarded_v1" if self.expansion is not None else "original",
+            index_expansions=self.index_expansions,
             unindexed_active=len(self.unindexed),
             unindexed_admissions=self.bypassed,
             mixed_top64_rows=self.mixed_rows,

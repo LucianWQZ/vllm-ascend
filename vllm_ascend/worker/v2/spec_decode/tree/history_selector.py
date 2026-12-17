@@ -80,9 +80,11 @@ class RequestLocalHistory:
         self.admission_insert_probes += probes
         self.admissions += 1
 
-    def _seed(self, slot, prompt):
+    def _seed(self, slot, prompt, *, hints=None):
         copy = self.name == "history_pair15_v1"
-        index = HistoryIndex(prompt, decline_conflicts=copy, prefix_hints=copy)
+        # Only the private table may use proposed successors. Device state,
+        # positions and the committed prefix always refer to the actual prompt.
+        index = HistoryIndex(prompt if hints is None else hints, decline_conflicts=copy, prefix_hints=copy)
         cpu = torch.frombuffer(index.table, dtype=torch.int32).view(TABLE_CAPACITY, ENTRY_WIDTH)
         # Keep the source storage alive through this existing blocking copy.
         # All admission construction and transfer time remains in hot service.
