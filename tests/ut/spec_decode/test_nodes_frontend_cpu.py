@@ -57,6 +57,17 @@ class NodeFrontendTests(unittest.TestCase):
             self.assertNotIn("--amtb-profile", argv)
             self.assertNotIn("--node-selector", argv)
 
+    def test_prompt_copy_is_the_default_only_for_on_at_15(self):
+        bind = ENTRY["continuous_argv"]
+        self.assertNotIn("--node-selector", bind([]))
+        on = bind(["--amtb", "ON"])
+        self.assertEqual(on.count("--node-selector"), 1)
+        self.assertEqual(on[on.index("--node-selector") + 1], "history_pair15_v1")
+        self.assertNotIn("--node-selector", bind(["--amtb", "ON", "--budget", "24"]))
+        old = bind(["--amtb", "ON", "--node-selector", "history_direct_v1"])
+        self.assertEqual(old.count("--node-selector"), 1)
+        self.assertEqual(old[old.index("--node-selector") + 1], "history_direct_v1")
+
     def test_same_budget_execution_control_is_optional(self):
         argv = ENTRY["continuous_argv"](
             ["--amtb", "ON", "--budget", "15", "--node-selector", "conditional_execution_identity_v1"]

@@ -1,39 +1,56 @@
 # Fixed-budget request-local node selection
 
-N15 and N24 mean 15 and 24 valid non-root candidate nodes per request.
-`run_nodes.py --budget {15,24} --amtb ON|OFF` binds the matching physical
-capacity and numerical implementation. ON uses committed request-local history.
-N15 preserves eleven native nodes and competes for four tail places; N24
-preserves eighteen and competes for six. Required ancestors consume the same
-budget. These profiles have no adaptive budget controller, admission reservation
-or live reclaim.
+The default in `run_nodes.py` is OFF with 15 valid non-root candidates per
+request (N15). The root takes a separate slot. Switch to ON at that budget to
+use `history_pair15_v1`. Physical capacity stays at 15, with 16 state slots
+including the root. Required ancestors consume candidate slots. There is no
+online change of budget, admission reservation or live reclaim.
 
-The supported configuration is Qwen3.5/DFlash2, TP2, BF16, greedy, eager
-synchronous execution, context2048, one to eight native request slots and mixed
-prefill. Physical C15 has16 state slots; C24 has25. Prefix caching, chunked
-prefill, explicit KV byte limits and unsupported budgets fail closed.
+## What changes when enabled
 
-OFF in this frontend uses the chosen physical budget with native child Top32.
-The previously delivered general customer entry defaults to OFF48/Top64; that
-is a separate comparison, not the same role as frontend OFF15 or OFF24.
-`run_nodes24.py` remains the fixed-24 compatibility entry. The default is15, selected among the two implemented history budgets on
-matching CSV DEV. Independent confirmation remains separate.
+At admission, count repeated token triples in the prompt. A prompt with at
+least 128 tokens and eight repeat occurrences qualifies for a request-local
+successor index. The index is immutable during generation. Lookups use the
+committed prefix, current root and candidate ancestors. A two-token key can
+identify a unique continuation. For repeated keys the selector checks longer
+suffixes from five to three tokens and declines ambiguous continuations.
+The table belongs to one request and slot generation. Retirement releases
+ownership and a new indexed owner overwrites the table before use.
 
-Each build uses H15/Pool64:960 candidate IDs and61,440 conditional score slots.
-ON uses the common Top64 interface. Its index belongs to the request and slot
-generation, uses committed tokens, and clears the owner at retirement. Indexing,
-transfers, probes, frontier work, packing, memory planning and retirement all
-remain in complete service cost. A local direct-ahead counter does not prove
-coverage outside the complete native tree or real acceptance.
+Keep the first seven native nodes. Up to eight further nodes compete using
+match length and the native conditional path score, with the native frontier
+available when there is no usable proposal. Every decode still verifies 15
+distinct valid non-root nodes. The 15-step draft horizon and pool width 64
+give 960 candidate IDs and 61,440 conditional score positions per build.
+Locating proposed children can add up to 15 searches of 64 ranked children.
+Those searches are separate from the verified node count.
 
-At eight slots history storage is4,194,752 bytes per rank. Planning charges the
+When all requests bypass indexing, reuse native Top32. Mixed and indexed
+batches pay for Top64. Bypassed rows in a mixed batch skip history proposals.
+Even a fully bypassed request incurs the admission check, ownership tracking
+and storage reservation. OFF uses native Top32. To roll back, restart with
+OFF and the same budget. The general `run_continuous.py` default OFF48 uses
+a different layout and must be measured separately.
+
+The older `--node-selector history_direct_v1` keeps eleven native nodes and
+four competing positions at N15. The N24 profile still keeps eighteen plus
+six and uses its previous selector. `run_nodes24.py` remains available.
+
+## Deployment
+
+Use the matching Qwen3.5-family implementation and DFlash2 draft with TP2,
+BF16, greedy, synchronous eager execution, context 2048 and one to eight
+request slots. Prefix caching, chunked prefill, explicit KV byte limits and
+unsupported budgets fail closed.
+
+At eight slots history storage is 4,194,752 bytes per rank. Planning charges the
 maximum of actual storage, isolated allocated delta and isolated reserved delta
-before pool conversion. The current C24 receipt measured20 MiB per worker;
+before pool conversion. The current C24 receipt measured 20 MiB per worker;
 C15 must retain its own actual receipt. The fused raw-score engineering control
-pays an additional1 MiB per worker for observed non-allocator setup cost and
+pays an additional 1 MiB per worker for observed non-allocator setup cost and
 margin. It does not establish a bound on every CANN transient peak.
 
-All roles share `qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6` and pay its128 MiB
+All roles share `qwen3_5_fixed64_ba16_norm16_q1b16kv128_v6` and pay its 128 MiB
 attention workspace allowance before native KV planning. Common numerical
 repair and its cost belong to every reference, not to node selection.
 
@@ -54,11 +71,13 @@ change the model or node scores.
 ```bash
 python benchmarks/amtb/prepare_continuous.py --generate --preset smoke \
   --model "$MODEL" --draft "$DRAFT" --output nodes_data
-python benchmarks/amtb/run_nodes.py --run --amtb ON --budget 15 \
-  --model "$MODEL" --draft "$DRAFT" \
-  --requests nodes_data/requests.json \
-  --warmup-file nodes_data/warmup_requests.json --warmup-requests 8 \
-  --output history15 --max-num-seqs 8 --concurrency 8
+for mode in OFF ON; do
+  python benchmarks/amtb/run_nodes.py --run --amtb "$mode" --budget 15 \
+    --model "$MODEL" --draft "$DRAFT" \
+    --requests nodes_data/requests.json \
+    --warmup-file nodes_data/warmup_requests.json --warmup-requests 8 \
+    --output "nodes15_$mode" --max-num-seqs 8 --concurrency 8 || exit 1
+done
 ```
 
 Use a fresh output and engine for OFF at the same budget. Internal ON
@@ -74,7 +93,18 @@ rows and query work stay in full cost; an unknown cause remains unknown.
 Strict fixed-budget evidence requires every actual decode consumption to use
 the declared budget. This fixed profile does not consume a fitted budget table.
 
-CPU, TP2, model/lifecycle and independent performance qualification are separate.
-The current development results remain DEV until source, data, resource,
-comparison roles, sample count and statistics freeze before a new confirmation.
-No general GSM speed or accuracy claim follows from finite output agreement.
+The sample command exercises the switch on smoke inputs. Performance
+qualification requires separate paired runs with new inputs, independent
+engines, matching warmup and complete output checks. Include all scheduling,
+history, verification, retirement and final drain time in hot wall time.
+The admission rule targets prompt reuse. Leave OFF as the default for
+unqualified workloads. Finite output agreement gives no general guarantee
+for arithmetic tasks or for models with different tokenization.
+
+Run the CPU checks from the repository root.
+
+```bash
+for suite in history_selector nodes_frontend fixed_nodes nodes24_frontend; do
+  python3 -B "tests/ut/spec_decode/test_${suite}_cpu.py" || exit 1
+done
+```

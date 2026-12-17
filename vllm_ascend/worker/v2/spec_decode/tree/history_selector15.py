@@ -26,6 +26,7 @@ class RequestLocalHistory15(RequestLocalHistory):
             prompt_lengths=context.prompt_lengths,
             metrics=self.metrics,
             root_position_stride=context.root_position_stride,
+            gated=self.name == "history_pair15_v1",
         )
         self.note_selection(self.name, 15, candidate_ids.shape[0])
         return result

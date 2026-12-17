@@ -27,8 +27,13 @@ def resolve_node_selector(config) -> str:
         "native",
         "history_direct_v1",
         "conditional_execution_identity_v1",
+        "history_pair15_v1",
     ):
         raise ValueError("Unknown MegaTree node selector")
+    if selector == "history_pair15_v1" and (
+        value("amtb") != "ON" or value("amtb_profile") != FIXED_NODE_PROFILE15
+    ):
+        raise ValueError("History gate requires fixed N15 ON")
     return selector
 
 
@@ -44,7 +49,7 @@ def validate_fixed_node_profile(config) -> None:
         or value("backend", "megatree") != "megatree"
         or value("budget") != FIXED_NODE_PROFILES.get(value("amtb_profile"))
         or value("candidate_size", 64) != 64
-        or resolve_node_selector(config) not in ("native", "history_direct_v1", "conditional_execution_identity_v1")
+        or resolve_node_selector(config) not in ("native", "history_direct_v1", "history_pair15_v1", "conditional_execution_identity_v1")
     ):
         raise ValueError(
             "The fixed-node profile requires MegaTree ON, matching C15/C24 and an explicit supported selector"

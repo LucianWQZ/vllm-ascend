@@ -452,6 +452,8 @@ def tree_configuration(args):
             args.amtb == "ON" and fixed_nodes,
             "Conditional node execution requires a matching fixed N15/C15 or N24/C24 profile",
         )
+    if selector == "history_pair15_v1":
+        common.require(args.amtb == "ON" and args.amtb_profile == "fixed_nodes15_v1", "Gate requires fixed N15 ON")
     if selector == "history_direct_v1" and not fixed_nodes:
         common.require(False, "History selection requires a matching fixed-node C15/N15 or C24/N24 profile")
     if fixed_nodes:
@@ -707,7 +709,7 @@ def main(argv=None):
     parser.add_argument("--native-budget", type=int, choices=(15, 24, 32, 48), default=48)
     parser.add_argument(
         "--node-selector",
-        choices=("native", "history_direct_v1", "conditional_execution_identity_v1"),
+        choices=("native", "history_direct_v1", "history_pair15_v1", "conditional_execution_identity_v1"),
         help="Internal node ablation; fixed_nodes15_v1 or fixed_nodes24_v1 ON defaults to history",
     )
     parser.add_argument(

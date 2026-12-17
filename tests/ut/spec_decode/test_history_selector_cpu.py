@@ -12,7 +12,7 @@ import runpy
 import sys
 import time
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
 from types import SimpleNamespace as NS
@@ -91,6 +91,36 @@ class HistorySelectorTests(unittest.TestCase):
     def setUp(self):
         History, self.torch = history_class()
         self.history = History(8, "npu:0")
+
+    def test_hint_words_only_on_unique_prompt_pairs(self):
+        namespace = runpy.run_path(str(OPS / "history_index_layout.py"))
+        definitions(OPS / "history_seed.py", {"FastHistoryIndex"}, namespace)
+        prompt = [8, 1, 2, 3, 4, 9, 1, 2, 3, 5, 9, 1, 2, 3, 5]
+        db = namespace["FastHistoryIndex"](prompt, decline_conflicts=True, prefix_hints=True)
+        for key, hints, end in [
+            ((8, 1), [-1, -1, -1], 2),
+            ((3, 4), [8, 1, 2], 5),
+            ((2, 3), [-2, 9, 1], -1),
+            ((1, 2), [-2, 5, 9], 13),
+            ((9, 1, 2, 3), [-1, 9, 1], 14),
+        ]:
+            offset, _, empty = db._find(key)
+            self.assertFalse(empty)
+            self.assertEqual(list(db.table[offset + 1 : offset + 4]), hints)
+            self.assertEqual(db.table[offset + 7], end)
+        self.assertLessEqual(db.entries, 4 * len(prompt))
+
+    def test_copy_index_refuses_conflicts_only_for_full_matching_key(self):
+        namespace = runpy.run_path(str(OPS / "history_index_layout.py"))
+        definitions(OPS / "history_seed.py", {"FastHistoryIndex"}, namespace)
+        prompt = [8, 1, 2, 3, 4, 9, 1, 2, 3, 5, 9, 1, 2, 3, 5]
+        for decline in (False, True):
+            index = namespace["FastHistoryIndex"](prompt, decline_conflicts=decline)
+            for key, follower, position in [((1, 2, 3), 5, -1 if decline else 14),
+                                            ((9, 1, 2, 3), 5, 14), ((8, 1, 2, 3), 4, 4)]:
+                offset, _, empty = index._find(key)
+                self.assertFalse(empty)
+                self.assertEqual(list(index.table[offset + 6 : offset + 8]), [follower, position])
 
     def test_owner_generation_isolated_and_slot_reuse_starts_fresh(self):
         history = self.history
@@ -247,6 +277,62 @@ class HistorySelectorTests(unittest.TestCase):
         runner.req_states.req_id_to_index["live"] = 0
         with self.assertRaises(RuntimeError):
             namespace["read_cache_geometry"](worker)
+
+
+class HistoryGateTests(unittest.TestCase):
+    def setUp(self):
+        base, _ = history_class()
+        ns = dict(RequestLocalHistory=base, replace=replace)
+        definitions(TREE / "history_selector15.py", {"RequestLocalHistory15"}, ns)
+        definitions(TREE / "history_gate15.py", {"GatedHistory15", "may_copy"}, ns)
+        self.gate = ns["GatedHistory15"](8, "npu:0")
+        self.may_copy = ns["may_copy"]
+
+    def test_prompt_gate(self):
+        self.assertFalse(self.may_copy([1] * 127))
+        self.assertFalse(self.may_copy(list(range(2047))))
+        self.assertFalse(self.may_copy(list(range(128)) + list(range(9))))
+        self.assertTrue(self.may_copy(list(range(128)) + list(range(10))))
+
+    def test_mixed_and_reuse(self):
+        g = self.gate
+        states = NS(all_token_ids=NS(gpu=object()), prompt_len=NS(gpu=object()))
+
+        def context(names, slots):
+            batch = NS(req_ids=names, idx_mapping_np=slots, idx_mapping=object())
+            return g.context(batch, states, object(), 16)
+
+        with (
+            patch.object(g.tables[2], "copy_") as transfer,
+            patch.object(g.last_positions[2], "fill_") as marker,
+        ):
+            g.on_admitted("short", 2, [1, 2])
+            marker.assert_called_once_with(-2)
+            transfer.assert_not_called()
+            self.assertTrue(context(["short"], [2]).native_only)
+            g.on_admitted("long", 5, [7, 8] * 100)
+            self.assertFalse(context(["long", "short"], [5, 2]).native_only)
+            self.assertEqual((g.mixed_rows, g.mixed_skipped), (2, 1))
+            with self.assertRaises(RuntimeError):
+                context(["short"], [5])
+            g.on_removed("short")
+            g.on_admitted("new", 2, [7, 8] * 90)
+            transfer.assert_called_once()
+            marker.assert_called_with(179)
+            self.assertEqual(g.owners["new"], (2, 2))
+            self.assertFalse(context(["new"], [2]).native_only)
+            g.on_removed("new")
+            g.on_removed("long")
+            self.assertFalse(g.unindexed or g.owners or g.by_slot)
+            self.assertEqual(g.bypassed, 1)
+
+    def test_reject_wrong_profile(self):
+        resolve = runpy.run_path(str(TREE / "node_profile.py"))["resolve_node_selector"]
+        args = dict(amtb="ON", amtb_node_selector="history_pair15_v1", amtb_profile="fixed_nodes15_v1")
+        self.assertEqual(resolve(args), "history_pair15_v1")
+        for overrides in (dict(amtb="OFF"), dict(amtb_profile="fixed_nodes24_v1")):
+            with self.assertRaises(ValueError):
+                resolve({**args, **overrides})
 
 
 if __name__ == "__main__":

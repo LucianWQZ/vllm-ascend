@@ -33,11 +33,13 @@ class HistoryIndex:
 
     def _find(self, key):
         slot = key_hash(key) & (TABLE_CAPACITY - 1)
-        expected = [len(key), *([-1] * (MAX_N - len(key))), *map(int, key)]
+        expected = list(map(int, key))
         for probe in range(TABLE_CAPACITY):
             offset = slot * ENTRY_WIDTH
             length = self.table[offset]
-            if length == 0 or list(self.table[offset : offset + 6]) == expected:
+            if length == 0 or (
+                length == len(key) and list(self.table[offset + 6 - length : offset + 6]) == expected
+            ):
                 return offset, probe + 1, length == 0
             slot = (slot + 1) & (TABLE_CAPACITY - 1)
         raise AssertionError("Index capacity exceeds all legal context keys")

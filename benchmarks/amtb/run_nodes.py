@@ -68,7 +68,7 @@ def continuous_argv(argv):
     )
     parser.add_argument(
         "--node-selector",
-        choices=("native", "history_direct_v1", "conditional_execution_identity_v1"),
+        choices=("native", "history_direct_v1", "history_pair15_v1", "conditional_execution_identity_v1"),
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--context", type=int, choices=(2048,), default=2048)
@@ -114,7 +114,9 @@ def continuous_argv(argv):
     ]
     if args.amtb == "ON":
         result += ["--amtb-profile", f"fixed_nodes{args.budget}_v1"]
-        if args.node_selector is not None:
+        if args.budget == 15 and args.node_selector is None:
+            result += ["--node-selector", "history_pair15_v1"]
+        elif args.node_selector is not None:
             result += ["--node-selector", args.node_selector]
     return result + forwarded
 
