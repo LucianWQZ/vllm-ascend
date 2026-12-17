@@ -413,7 +413,7 @@ class TreeSpecConfig:
     amtb_max_budget: Literal[15, 24, 32, 48] | None = None
     amtb_calibration_profile: dict[str, Any] | None = None
     amtb_live_reclaim: bool = Field(default=False, strict=True)
-    amtb_node_selector: Literal["native", "history_direct_v1", "conditional_execution_identity_v1"] | None = None
+    amtb_node_selector: Literal["native", "history_direct_v1", "history_pair15_v1", "conditional_execution_identity_v1"] | None = None
     # A profile is specific to its measured data contract. This identity is
     # not a claim that natural-task numerical correctness has been qualified.
     amtb_workload_scope: Literal[

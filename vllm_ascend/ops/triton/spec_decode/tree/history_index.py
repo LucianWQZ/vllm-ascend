@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exact single-owner device update/lookup for committed-prefix n3/n4/n5.
+"""Exact single-owner device update/lookup for committed-prefix n3/n4/n5 and immutable prompt pairs.
 
 No atomics, host token readback or cross-request corpus. Each program owns a
 request table. Followers are inserted in committed order, and complete keys
@@ -17,29 +17,30 @@ CONTEXT_LIMIT = tl.constexpr(MAX_CONTEXT)
 
 
 @triton.jit
-def _hash_key(s0, s1, s2, s3, s4, n):
+def _hash_key(s0, s1, s2, s3, s4, n, PAIR: tl.constexpr = False):
     h = tl.full((), 2166136261, tl.uint32)
     if n == 5:
         h = (h ^ s0.to(tl.uint32)) * 16777619
     if n >= 4:
         h = (h ^ s1.to(tl.uint32)) * 16777619
-    h = (h ^ s2.to(tl.uint32)) * 16777619
+    if not PAIR:
+        h = (h ^ s2.to(tl.uint32)) * 16777619
     h = (h ^ s3.to(tl.uint32)) * 16777619
     h = (h ^ s4.to(tl.uint32)) * 16777619
     return h
 
 
 @triton.jit
-def _find_key(table, s0, s1, s2, s3, s4, n):
-    slot = (_hash_key(s0, s1, s2, s3, s4, n) & (INDEX_CAPACITY - 1)).to(tl.int32)
+def _find_key(table, s0, s1, s2, s3, s4, n, PAIR: tl.constexpr = False):
+    slot = (_hash_key(s0, s1, s2, s3, s4, n, PAIR) & (INDEX_CAPACITY - 1)).to(tl.int32)
     k0 = tl.where(n == 5, s0, -1)
     k1 = tl.where(n >= 4, s1, -1)
     length = tl.load(table + slot * ENTRY_WORDS)
     same = (
         (length == n)
-        & (tl.load(table + slot * ENTRY_WORDS + 1) == k0)
-        & (tl.load(table + slot * ENTRY_WORDS + 2) == k1)
-        & (tl.load(table + slot * ENTRY_WORDS + 3) == s2)
+        & ((tl.load(table + slot * ENTRY_WORDS + 1) == k0) | PAIR)
+        & ((tl.load(table + slot * ENTRY_WORDS + 2) == k1) | PAIR)
+        & ((tl.load(table + slot * ENTRY_WORDS + 3) == s2) | PAIR)
         & (tl.load(table + slot * ENTRY_WORDS + 4) == s3)
         & (tl.load(table + slot * ENTRY_WORDS + 5) == s4)
     )
@@ -49,9 +50,9 @@ def _find_key(table, s0, s1, s2, s3, s4, n):
         length = tl.load(table + slot * ENTRY_WORDS)
         same = (
             (length == n)
-            & (tl.load(table + slot * ENTRY_WORDS + 1) == k0)
-            & (tl.load(table + slot * ENTRY_WORDS + 2) == k1)
-            & (tl.load(table + slot * ENTRY_WORDS + 3) == s2)
+            & ((tl.load(table + slot * ENTRY_WORDS + 1) == k0) | PAIR)
+            & ((tl.load(table + slot * ENTRY_WORDS + 2) == k1) | PAIR)
+            & ((tl.load(table + slot * ENTRY_WORDS + 3) == s2) | PAIR)
             & (tl.load(table + slot * ENTRY_WORDS + 4) == s3)
             & (tl.load(table + slot * ENTRY_WORDS + 5) == s4)
         )
@@ -72,6 +73,42 @@ def _insert_key(table, s0, s1, s2, s3, s4, n, follower, end):
     tl.store(offset + 6, follower)
     tl.store(offset + 7, end)
     return probes
+
+
+@triton.jit
+def _prompt_suffix(table, s0, s1, s2, s3, s4, context_len):
+    # A missing pair rules out all longer keys. A unique pair
+    # determines their followers. Repeated keys still require exact search.
+    token = tl.full((), -1, tl.int32)
+    matched = tl.full((), 0, tl.int32)
+    end = tl.full((), -1, tl.int32)
+    total = tl.full((), 0, tl.int32)
+    if context_len >= 2:
+        slot, hit, used = _find_key(table, s0, s1, s2, s3, s4, 2, True)
+        total += used
+        if hit:
+            row = table + slot * ENTRY_WORDS
+            a = tl.load(row + 1)
+            b = tl.load(row + 2)
+            c = tl.load(row + 3)
+            token = tl.load(row + 6)
+            end = tl.load(row + 7)
+            matched = tl.full((), 2, tl.int32)
+            if a == -2:
+                for n in tl.static_range(5, 2, -1):
+                    if (matched == 2) & (context_len >= n):
+                        other, found, probes = _find_key(table, s0, s1, s2, s3, s4, n)
+                        total += probes
+                        if found:
+                            token = tl.load(table + other * ENTRY_WORDS + 6)
+                            matched = n
+                            end = tl.load(table + other * ENTRY_WORDS + 7)
+            else:
+                three = (context_len >= 3) & (c >= 0) & (c == s2)
+                four = three & (context_len >= 4) & (b >= 0) & (b == s1)
+                five = four & (context_len >= 5) & (a >= 0) & (a == s0)
+                matched = tl.where(five, 5, tl.where(four, 4, tl.where(three, 3, 2)))
+    return token, matched, end, total
 
 
 @triton.jit

@@ -14,7 +14,7 @@ from vllm.triton_utils import tl, triton
 from vllm_ascend.ops.triton.spec_decode.tree.adaptive_tree import _queue_advance, _queue_head
 from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import _add_edge
 
-from .history_index import _lookup_suffix, _update_index
+from .history_index import _lookup_suffix, _prompt_suffix, _update_index
 from .history_index_layout import ENTRY_WIDTH, MAX_CONTEXT, TABLE_CAPACITY
 
 CONTEXT_LIMIT = tl.constexpr(MAX_CONTEXT)
@@ -81,6 +81,7 @@ def _build_history_frontier_kernel(
     ROOT_TOKEN_STRIDE: tl.constexpr,
     MAX_REQUESTS: tl.constexpr,
     CORE: tl.constexpr,
+    GATED: tl.constexpr = False,
 ):
     req = tl.program_id(0)
     ids += req * DRAFT_DEPTH * NUM_CANDIDATES_PER_DEPTH
@@ -112,9 +113,12 @@ def _build_history_frontier_kernel(
     native_skipped = tl.full((), 0, tl.int32)
     next_edge_reads = tl.full((), 0, tl.int32)
     endpoint_edge_reads = tl.full((), 0, tl.int32)
-    if enabled:
-        update_probes = _update_index(table, history, position, root, last, HISTORY_TOKEN_STRIDE)
-        tl.store(index_positions + owner, position)
+    # Prompt mode uses the admission snapshot throughout this slot generation.
+    # Query suffixes still include committed output, the live root and the path.
+    if not GATED:
+        if enabled:
+            update_probes = _update_index(table, history, position, root, last, HISTORY_TOKEN_STRIDE)
+            tl.store(index_positions + owner, position)
     lane = tl.arange(0, LANES)
     word = tl.arange(0, LANES // 32)
     pending = tl.where(lane == 0, _add_edge(0.0, tl.load(values)), -float("inf"))
@@ -151,7 +155,11 @@ def _build_history_frontier_kernel(
     offer_n = tl.full((LANES,), 0, tl.int32)
     offer_token = tl.full((LANES,), -1, tl.int32)
     if enabled:
-        ot, on, end, lp = _lookup_suffix(table, b0, b1, b2, b3, b4, base_len)
+        if GATED:
+            ot, on, end, lp = _prompt_suffix(table, b0, b1, b2, b3, b4, base_len)
+            ot = tl.where(end >= 0, ot, -1)
+        else:
+            ot, on, end, lp = _lookup_suffix(table, b0, b1, b2, b3, b4, base_len)
         offer_token = tl.where(lane == 0, ot, offer_token)
         offer_n = tl.where(lane == 0, on, offer_n)
         lookup_probes += lp
@@ -240,7 +248,11 @@ def _build_history_frontier_kernel(
             a3 = tl.sum(tl.where(own, s4, 0), 0)
             length = tl.minimum(tl.sum(tl.where(own, lengths, 0), 0) + 1, 5)
             child_row = ((depth + 1) * NUM_CANDIDATES_PER_DEPTH + slot) * NUM_SORTED_CHILDREN
-            ot, on, end, lp = _lookup_suffix(table, a0, a1, a2, a3, token, length)
+            if GATED:
+                ot, on, end, lp = _prompt_suffix(table, a0, a1, a2, a3, token, length)
+                ot = tl.where(end >= 0, ot, -1)
+            else:
+                ot, on, end, lp = _lookup_suffix(table, a0, a1, a2, a3, token, length)
             s0 = tl.where(lane == node, a0, s0)
             s1 = tl.where(lane == node, a1, s1)
             s2 = tl.where(lane == node, a2, s2)
@@ -331,7 +343,12 @@ def _build_history_frontier_kernel(
         masks = tl.where(lane[None, :] == node - 1, visible[:, None], masks)
     # Counts belong to this slot generation and are read only at drain.
     m = metrics + owner * 13
-    tl.store(m, tl.load(m) | (~enabled).to(tl.int32))
+    valid = enabled
+    if GATED:
+        # Mixed batch: -2 is reserved for a live, intentionally unindexed generation.
+        skipped = (last == -2) & (raw_slot == owner) & (prompt_len > 0)
+        valid = enabled | (skipped & (position >= 0) & (position < CONTEXT_LIMIT))
+    tl.store(m, tl.load(m) | (~valid).to(tl.int32))
     tl.store(m + 1, tl.load(m + 1) + 1)
     tl.store(m + 2, tl.load(m + 2) + update_probes)
     tl.store(m + 3, tl.load(m + 3) + lookup_probes)

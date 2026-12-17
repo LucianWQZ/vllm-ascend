@@ -21,6 +21,7 @@ class HistorySelectionContext:
     all_token_ids: torch.Tensor
     prompt_lengths: torch.Tensor
     root_position_stride: int
+    native_only: bool = False
 
 
 class RequestLocalHistory:
@@ -70,19 +71,24 @@ class RequestLocalHistory:
         if not 1 <= len(prompt) < MAX_CONTEXT:
             raise ValueError("History selection supports prompt lengths one to 2047")
         begin = time.perf_counter()
-        index = HistoryIndex(prompt)
-        cpu = torch.frombuffer(index.table, dtype=torch.int32).view(TABLE_CAPACITY, ENTRY_WIDTH)
-        # Keep the source storage alive through this existing blocking copy.
-        # All admission construction and transfer time remains in hot service.
-        self.tables[slot].copy_(cpu)
-        self.last_positions[slot].fill_(len(prompt) - 1)
+        probes = self._seed(slot, prompt)
         generation = self.generations.get(slot, 0) + 1
         self.generations[slot] = generation
         self.owners[request_id] = (slot, generation)
         self.by_slot[slot] = (request_id, generation)
         self.admission_index_wall_s += time.perf_counter() - begin
-        self.admission_insert_probes += index.insert_probes
+        self.admission_insert_probes += probes
         self.admissions += 1
+
+    def _seed(self, slot, prompt):
+        copy = self.name == "history_pair15_v1"
+        index = HistoryIndex(prompt, decline_conflicts=copy, prefix_hints=copy)
+        cpu = torch.frombuffer(index.table, dtype=torch.int32).view(TABLE_CAPACITY, ENTRY_WIDTH)
+        # Keep the source storage alive through this existing blocking copy.
+        # All admission construction and transfer time remains in hot service.
+        self.tables[slot].copy_(cpu)
+        self.last_positions[slot].fill_(len(prompt) - 1)
+        return index.insert_probes
 
     def on_removed(self, request_id: str) -> None:
         owner = self.owners.pop(request_id, None)

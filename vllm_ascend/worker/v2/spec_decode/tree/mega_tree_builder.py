@@ -70,7 +70,12 @@ class DFlash2MegaTreeBuilder:
     ) -> TreeLayout:
         from vllm_ascend.ops.triton.spec_decode.tree.mega_tree import build_dflash2_tree
 
-        if self.common_top64:
+        if self.common_top64 and getattr(selection_context, "native_only", False):
+            if self.adaptive_budget is not None or out.tokens.shape[1] != 15 or node_selector is None:
+                raise RuntimeError("Native fallback requires a fixed N15 proposal")
+            node_selector.note_selection("native_top32", 15, candidate_ids.shape[0])
+            # Fall through to the same scorer and builder used with AMTB off.
+        elif self.common_top64:
             from vllm_ascend.ops.triton.spec_decode.tree.adaptive_tree import build_tree_from_sorted_child_scores
 
             values, slots = self.sorted_child_scores(candidate_ids, unary_logits, draft_hidden, root_token_ids)

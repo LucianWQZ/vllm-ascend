@@ -23,12 +23,14 @@ def build_history_frontier15(
     prompt_lengths,
     metrics,
     root_position_stride=1,
-    core=11,
+    core=None,
+    gated=False,
 ):
     from vllm_ascend.ops.triton.spec_decode.tree.adaptive_tree import _validate_inputs
 
-    if core != 11:
-        raise ValueError("Only frozen N15 core11/tail4 is implemented")
+    expected_core = 7 if gated else 11
+    if core is not None and core != expected_core:
+        raise ValueError("N15 core is fixed by the selected policy")
     _validate_inputs(candidate_ids, sorted_values, sorted_slots, layout, 15, allow_continuous_budget=True)
     requests, depth, candidates = candidate_ids.shape
     capacity = layout.tokens.shape[1]
@@ -77,7 +79,8 @@ def build_history_frontier15(
         root_position_stride,
         roots.stride(0),
         tables.shape[0],
-        core,
+        expected_core,
+        gated,
         enable_auto_bind_sub_block=False,
     )
     return layout
